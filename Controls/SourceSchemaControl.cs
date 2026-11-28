@@ -1,5 +1,6 @@
 ﻿using OopFactory.X12.Parsing;
 using OopFactory.X12.Parsing.Model;
+using PdfiumViewer;
 using SkiaMapper.Adapters;
 using SkiaMapper.Forms;
 using SkiaMapper.Models;
@@ -10,6 +11,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
 using System.Linq;
+using System.Security.Policy;
 using System.Windows.Forms;
 
 namespace SkiaMapper.Controls {
@@ -51,13 +53,24 @@ namespace SkiaMapper.Controls {
         private float scrollbarDragStartY = 0f;
         private float scrollbarDragStartScrollY = 0f;
 
+        // PDFium Preview State
+        private SKBitmap? _pdfPreviewBitmap;
+        private int _pdfPreviewPageIndex = 0;
+        private const float PdfPreviewPaneHeight = 230f;
+
+        private bool HasActivePdfPreview =>
+            !string.IsNullOrWhiteSpace(_sourcePath) &&
+            _sourcePath.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase) &&
+            File.Exists(_sourcePath) &&
+            _pdfPreviewBitmap != null;
+
         // Caching rendered node vertical coordinates
         private readonly Dictionary<string, float> _sourceNodeYCache = [];
 
         // Plugin architecture registry fields
         private readonly List<ISourceDocumentPlugin> _plugins = new() {
             new XmlSourcePlugin(),
-            new PdfSourcePlugin()
+            new PdfDocumentSourceAdapter()
         };
         private ISourceDocumentPlugin? _activePlugin;
 
@@ -93,17 +106,61 @@ namespace SkiaMapper.Controls {
             }
         }
 
+        protected override void Dispose(bool disposing) {
+            if (disposing) {
+                _pdfPreviewBitmap?.Dispose();
+                _pdfPreviewBitmap = null;
+            }
+            base.Dispose(disposing);
+        }
+
+        private float GetTreeViewableHeight(float totalHeight) {
+            float reservedPreviewHeight = HasActivePdfPreview ? PdfPreviewPaneHeight : 0f;
+            return Math.Max(0f, totalHeight - HeaderHeight - reservedPreviewHeight);
+        }
+
+        public void DisplayPdfPreview(string filePath, int pageIndex = 0) {
+            _pdfPreviewBitmap?.Dispose();
+            _pdfPreviewBitmap = null;
+            _pdfPreviewPageIndex = Math.Max(0, pageIndex);
+
+            if (!string.IsNullOrWhiteSpace(filePath) &&
+                filePath.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase) &&
+                File.Exists(filePath)) {
+                try {
+                    using var pdfiumDoc = PdfiumViewer.PdfDocument.Load(filePath);
+                    if (_pdfPreviewPageIndex < pdfiumDoc.PageCount) {
+                        var pageSize = pdfiumDoc.PageSizes[_pdfPreviewPageIndex];
+                        const float dpi = 110f;
+                        float scale = dpi / 72f;
+                        int width = Math.Max(1, (int)(pageSize.Width * scale));
+                        int height = Math.Max(1, (int)(pageSize.Height * scale));
+
+                        using var renderedImage = pdfiumDoc.Render(_pdfPreviewPageIndex, width, height, dpi, dpi, PdfRenderFlags.Annotations);
+                        using var ms = new MemoryStream();
+                        renderedImage.Save(ms, System.Drawing.Imaging.ImageFormat.Png);
+                        ms.Position = 0;
+                        _pdfPreviewBitmap = SKBitmap.Decode(ms);
+                    }
+                } catch (Exception ex) {
+                    ErrorHelper.HandleException(ex, "Failed to render PDF preview");
+                }
+            }
+
+            Invalidate();
+            this.Parent?.Invalidate();
+        }
+
         public float? GetNodeVisualY(string nodePath) {
             if (string.IsNullOrEmpty(nodePath)) return null;
             if (_sourceNodeYCache.TryGetValue(nodePath, out float contentY)) {
-                float headerHeight = 32f;
-                return headerHeight + 8f + sourceVirtualScrollY + contentY;
+                return HeaderHeight + 8f + sourceVirtualScrollY + contentY;
             }
             return null;
         }
 
         private void SourceSchemaControl_MouseWheel(object? sender, MouseEventArgs e) {
-            float viewableHeight = Height - HeaderHeight;
+            float viewableHeight = GetTreeViewableHeight(Height);
             if (maxSourceContentHeight <= viewableHeight) {
                 sourceVirtualScrollY = 0f;
                 Invalidate();
@@ -186,8 +243,11 @@ namespace SkiaMapper.Controls {
             }
             canvas.Restore();
 
+            float reservedPreviewHeight = HasActivePdfPreview ? PdfPreviewPaneHeight : 0f;
+            float treeBottom = h - reservedPreviewHeight;
+
             // 3. Render Tree Nodes with Clipping & Virtual Scroll
-            SKRect sourceClipArea = new SKRect(0, HeaderHeight, w, h);
+            SKRect sourceClipArea = new SKRect(0, HeaderHeight, w, treeBottom);
             canvas.Save();
             canvas.ClipRect(sourceClipArea);
 
@@ -197,9 +257,9 @@ namespace SkiaMapper.Controls {
             }
             canvas.Restore();
 
-            // 4. Draw Scrollbar if content overflows
-            float viewableHeight = h - HeaderHeight;
-            if (maxSourceContentHeight > viewableHeight) {
+            // 4. Draw Scrollbar if content overflows visible tree area
+            float viewableHeight = Math.Max(0f, treeBottom - HeaderHeight);
+            if (maxSourceContentHeight > viewableHeight && viewableHeight > 0f) {
                 float scrollbarWidth = 5f;
                 float trackLeft = w - scrollbarWidth - 4f;
                 float trackTop = HeaderHeight + 4f;
@@ -217,6 +277,35 @@ namespace SkiaMapper.Controls {
                 using var thumbPaint = new SKPaint { Color = new SKColor(150, 165, 180, 200), Style = SKPaintStyle.Fill, IsAntialias = true };
                 canvas.DrawRoundRect(new SKRect(trackLeft, thumbTop, trackLeft + scrollbarWidth, thumbTop + thumbHeight), 2.5f, 2.5f, thumbPaint);
             }
+
+            // 5. Render PDFium Page Preview Pane when a PDF is loaded
+            DrawPdfPreview(canvas, w, h);
+        }
+
+        private void DrawPdfPreview(SKCanvas canvas, int width, int height) {
+            if (!HasActivePdfPreview || _pdfPreviewBitmap == null) return;
+
+            float paneTop = Math.Max(HeaderHeight, height - PdfPreviewPaneHeight);
+            float paneHeight = height - paneTop;
+            var paneRect = new SKRect(0, paneTop, width, height);
+
+            using var bgPaint = new SKPaint { Color = new SKColor(236, 240, 246), Style = SKPaintStyle.Fill };
+            using var borderPaint = new SKPaint { Color = new SKColor(170, 180, 195), Style = SKPaintStyle.Stroke, StrokeWidth = 1f };
+
+            canvas.DrawRect(paneRect, bgPaint);
+            canvas.DrawLine(0, paneTop, width, paneTop, borderPaint);
+
+            float pad = 8f;
+            float availW = Math.Max(1f, width - (pad * 2f));
+            float availH = Math.Max(1f, paneHeight - (pad * 2f));
+            float ratio = Math.Min(availW / _pdfPreviewBitmap.Width, availH / _pdfPreviewBitmap.Height);
+
+            float drawW = _pdfPreviewBitmap.Width * ratio;
+            float drawH = _pdfPreviewBitmap.Height * ratio;
+            float drawX = (width - drawW) / 2f;
+            float drawY = paneTop + ((paneHeight - drawH) / 2f);
+
+            canvas.DrawBitmap(_pdfPreviewBitmap, new SKRect(drawX, drawY, drawX + drawW, drawY + drawH));
         }
 
         private float RenderTreeElement(SKCanvas canvas, SchemaNode node, float currentX, ref float currentY, int currentDepth = 0, string parentPath = "") {
@@ -260,7 +349,7 @@ namespace SkiaMapper.Controls {
 
         protected override void OnMouseDown(MouseEventArgs e) {
             base.OnMouseDown(e);
-            float viewableHeight = Height - HeaderHeight;
+            float viewableHeight = GetTreeViewableHeight(Height);
 
             // 1. Header Button Actions
             if (e.Y <= HeaderHeight) {
@@ -276,6 +365,11 @@ namespace SkiaMapper.Controls {
                     EditSourceSchema();
                     return;
                 }
+                return;
+            }
+
+            // Ignore tree clicks inside the PDF preview pane
+            if (HasActivePdfPreview && e.Y >= Height - PdfPreviewPaneHeight) {
                 return;
             }
 
@@ -304,13 +398,12 @@ namespace SkiaMapper.Controls {
                     return;
                 }
 
-                // Check if clicked node row to start dragging a wire
                 string matchedPath = string.Empty;
                 if (FindNodePathAtPosition(_sourceRoot, contentMouseY, "", ref matchedPath)) {
                     if (_sourceNodeYCache.TryGetValue(matchedPath, out float contentY)) {
                         float screenY = HeaderHeight + 8f + sourceVirtualScrollY + contentY;
                         NodeDragStarted?.Invoke(this, (matchedPath, new SKPoint(Width, screenY)));
-                        this.Parent.Capture = true;
+                        if (this.Parent != null) this.Parent.Capture = true;
                     }
                 }
             }
@@ -319,7 +412,7 @@ namespace SkiaMapper.Controls {
         protected override void OnMouseMove(MouseEventArgs e) {
             base.OnMouseMove(e);
             if (isDraggingSourceScrollbar) {
-                float viewableHeight = Height - HeaderHeight;
+                float viewableHeight = GetTreeViewableHeight(Height);
                 float trackHeight = viewableHeight - 8f;
                 float scrollMaxVirtual = maxSourceContentHeight - trackHeight;
                 float deltaY = e.Y - scrollbarDragStartY;
@@ -403,7 +496,7 @@ namespace SkiaMapper.Controls {
 
                 if (filePath.EndsWith(".edi", StringComparison.OrdinalIgnoreCase) || filePath.EndsWith(".txt", StringComparison.OrdinalIgnoreCase)) {
                     try {
-                        X12Parser parser = new();
+                        OopFactory.X12.Parsing.X12Parser parser = new();
                         using Stream reader = new FileStream(filePath, FileMode.Open, FileAccess.Read);
                         var interchanges = parser.ParseMultiple(reader);
                         string xml = interchanges.First().Serialize();
@@ -412,28 +505,17 @@ namespace SkiaMapper.Controls {
                     } catch { }
                 }
 
-                var plugin = _plugins.FirstOrDefault(p => p.CanHandle(filePath));
-                if (plugin == null) {
-                    MessageBox.Show("No suitable plugin found to handle this file format.", "Unsupported File", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                    return;
-                }
-
-                // Keep MainForm.SourcePath as the actual document file path (.pdf or .xml)
-                _sourcePath = filePath;
-                MainForm.SourcePath = filePath;
-                _activePlugin = plugin;
-                SourcePathChanged?.Invoke(this, filePath);
-
                 try {
-                    _sourceRoot = plugin.ParseSchema(filePath);
-                    SourceSchemaReloaded?.Invoke(this, EventArgs.Empty);
+                    LoadSourceDocumentSchema(filePath);
                 } catch (Exception ex) {
-                    MessageBox.Show($"Failed to load source document via plugin '{plugin.FormatName}':\n{ex.Message}", "Schema Load Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    MessageBox.Show($"Failed to load source document:\n{ex.Message}", "Schema Load Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
                     _sourceRoot = null;
+                    DisplayPdfPreview(string.Empty);
+                    Invalidate();
                 }
-                Invalidate();
             }
         }
+
         private void EditSourceSchema() {
             if (!string.IsNullOrEmpty(_sourcePath) && File.Exists(_sourcePath)) {
                 string ext = Path.GetExtension(_sourcePath).ToLower();
@@ -462,5 +544,35 @@ namespace SkiaMapper.Controls {
             }
             return null;
         }
+
+        public SchemaNode? LoadSourceDocumentSchema(string filePath, int pageIndex = 0) {
+            if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath)) {
+                DisplayPdfPreview(string.Empty);
+                return null;
+            }
+
+            var plugin = _plugins.FirstOrDefault(p => p.CanHandle(filePath));
+            if (plugin == null) {
+                throw new NotSupportedException($"No source adapter registered for file: {filePath}");
+            }
+
+            _activePlugin = plugin;
+            _sourcePath = filePath;
+            MainForm.SourcePath = filePath;
+            _sourceRoot = plugin.ParseSchema(filePath);
+            _sourceNodeYCache.Clear();
+            sourceVirtualScrollY = 0f;
+
+            DisplayPdfPreview(filePath, pageIndex);
+
+            SourcePathChanged?.Invoke(this, filePath);
+            SourceSchemaReloaded?.Invoke(this, EventArgs.Empty);
+            Invalidate();
+
+            return _sourceRoot;
+        }
     }
 }
+//```[cite: 5, 8]
+
+//One quick reminder: if this file or `PdfDocumentSourceAdapter.cs` imports both `iText.Kernel.Pdf` and `PdfiumViewer`, qualify `PdfiumViewer.PdfDocument.Load(...)` (as done above) or add a `using` alias so `PdfDocument` stays unambiguous.

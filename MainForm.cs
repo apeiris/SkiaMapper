@@ -8,6 +8,9 @@ using System.Windows.Forms;
 using System.Xml;
 using System.Xml.Schema;
 using System.Xml.Serialization;
+using System.Drawing;
+using System.Runtime.CompilerServices;
+
 namespace SkiaMapper {
     public partial class MainForm : Form {
         public static string SourcePath { get; set; } = string.Empty;
@@ -15,6 +18,9 @@ namespace SkiaMapper {
         public static string XsltPath { get; set; } = string.Empty;
         private string repositorySourcePath = string.Empty;
         private string repositoryDestinationPath = string.Empty;
+
+        public static Action<string, string, string>? LogSink { get; private set; }
+
         [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
         [Browsable(false)]
         public string RepositorySourcePath {
@@ -39,8 +45,55 @@ namespace SkiaMapper {
                 }
             }
         }
+
+
+
+
+        public void AppendLog(string message, string level = "INFO", [CallerMemberName] string caller = "") {
+            if (rtbLog == null || rtbLog.IsDisposed) return;
+
+            if (rtbLog.InvokeRequired) {
+                rtbLog.BeginInvoke(new Action(() => AppendLog(message, level, caller)));
+                return;
+            }
+
+            Color levelColor = level.ToUpperInvariant() switch {
+                "ERROR" => Color.FromArgb(248, 113, 113), // Red
+                "WARN" => Color.FromArgb(250, 204, 21),  // Yellow
+                "XSLT" => Color.FromArgb(56, 189, 248),  // Cyan
+                "ROSLYN" => Color.FromArgb(192, 132, 252), // Purple
+                _ => Color.FromArgb(74, 222, 128)   // Green (INFO)
+            };
+
+            string timestamp = $"[{DateTime.Now:HH:mm:ss.fff}] ";
+            string badge = $"[{level.ToUpperInvariant()}] ";
+            string callerTag = string.IsNullOrWhiteSpace(caller) ? "" : $"[{caller}] ";
+
+            rtbLog.SelectionStart = rtbLog.TextLength;
+            rtbLog.SelectionLength = 0;
+
+            rtbLog.SelectionColor = Color.Gray;
+            rtbLog.AppendText(timestamp);
+
+            rtbLog.SelectionColor = levelColor;
+            rtbLog.AppendText(badge);
+
+            if (!string.IsNullOrEmpty(callerTag)) {
+                rtbLog.SelectionColor = Color.FromArgb(148, 163, 184);
+                rtbLog.AppendText(callerTag);
+            }
+
+            rtbLog.SelectionColor = Color.FromArgb(228, 228, 231);
+            rtbLog.AppendText(message + Environment.NewLine);
+
+            if (chkAutoScroll.Checked) {
+                rtbLog.SelectionStart = rtbLog.TextLength;
+                rtbLog.ScrollToCaret();
+            }
+        }
         public MainForm() {
             InitializeComponent();
+            LogSink = (msg, level, caller) => AppendLog(msg, level, caller);
             WireEvents();
         }
         private void WireEvents() {
@@ -61,6 +114,9 @@ namespace SkiaMapper {
             btnBrowseSource.Click += (s, e) => BrowseForFile(isSource: true);
             btnBrowseDestination.Click += (s, e) => BrowseForFile(isSource: false);
             btnBrowseXslt.Click += (s, e) => BrowseForFile(isSource: false, ftypes: "XSLT Files (*.xslt)|*.xslt|All Files (*.*)|*.*");
+
+            btnClearLog.Click += (s, e) => rtbLog.Clear();
+
         }
         protected override void OnLoad(EventArgs e) {
             base.OnLoad(e);
@@ -81,6 +137,9 @@ namespace SkiaMapper {
                 SchemaNode? sroot = LoadSchemaFromFile(defaultSource);
                 if (sroot != null) {
                     mapperControl.SourceRoot = sroot;
+                   
+                    AppendLog($"Loaded source schema root: {sroot.Name} ({defaultSource})");
+
                 }
                 SchemaNode? droot = LoadSchemaFromFile(defaultDest);
 
@@ -88,13 +147,13 @@ namespace SkiaMapper {
 
                 if (droot != null) {
                     mapperControl.DestinationRoot = droot;
+                    AppendLog($"Loaded destination schema root: {droot.Name} ({defaultDest})");
                 }
              
 
 
                 mapperControl.Invalidate();
-                //mapperControl.LogMessage($"Source schema {mapperControl.DestinationRoot}");
-                //mapperControl.LogMessage($"Destination  schema {mapperControl.DestinationRoot}");
+                
             }
         }
         private void LoadBuiltInFunctoids() {
@@ -128,6 +187,7 @@ namespace SkiaMapper {
                     }
                 }
             } catch (Exception ex) {
+                AppendLog($"Error processing functoids catalog: {ex.Message}", "ERROR");
                 MessageBox.Show($"Error processing functoids catalog: {ex.Message}",
                                 "Functoid Layout Sync Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
@@ -156,7 +216,6 @@ namespace SkiaMapper {
         public static SchemaNode? LoadSchemaFromFile(string filePath) {
             if (string.IsNullOrEmpty(filePath) || !File.Exists(filePath))
                 return null;
-
             try {
                 XmlDocument doc = new XmlDocument();
                 doc.Load(filePath);
@@ -168,7 +227,9 @@ namespace SkiaMapper {
                                    doc.DocumentElement.NamespaceURI == "http://www.w3.org/2001/XMLSchema";
 
                 if (isXsdSchema) {
-                    return LoadSchemaFromXsd(filePath);
+                    return LoadSchemaFromXsd(filePath);  
+                    LogSink?.Invoke($"Parsing {(isXsdSchema ? "XSD" : "XML")} schema: {Path.GetFileName(filePath)}", "INFO", nameof(LoadSchemaFromFile));
+         
                 } else {
                     // Programmatically convert XML instance into SchemaNode tree
                     string xsdFile = Path.ChangeExtension(filePath, ".xsd");
@@ -179,6 +240,7 @@ namespace SkiaMapper {
                     return xsdNode;
                 }
             } catch (Exception ex) {
+                LogSink?.Invoke($"Failed to parse schema from {filePath}: {ex.Message}", "ERROR", nameof(LoadSchemaFromFile));
                 ErrorHelper.HandleException(ex, $"Failed to parse schema from file:\n{ex.Message}");
                 return null;
             }

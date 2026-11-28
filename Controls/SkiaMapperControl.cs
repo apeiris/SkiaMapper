@@ -12,7 +12,6 @@ using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Runtime.CompilerServices;
 using System.Windows.Forms;
 using System.Xml;
 using System.Xml.Serialization;
@@ -25,8 +24,7 @@ public class SkiaMapperControl : SKControl {
     public enum PaintArea {
         LeftPanel,
         MiddlePanel,
-        RightPanel,
-        LogPanel
+        RightPanel
     }
 
     // --- Segregated Sub-Control ---
@@ -41,14 +39,6 @@ public class SkiaMapperControl : SKControl {
         }
     }
 
-    private readonly List<string> logMessages = new();
-
-    public void LogMessage(string message, [CallerMemberName] string cmn = null, [CallerLineNumber] int ln = 0) {
-        logMessages.Add($"[{DateTime.Now:HH:mm:ss}]:{cmn}:{ln}  {message} ");
-        if (logMessages.Count > 100) logMessages.RemoveAt(0); // Keep last 100 entries
-        Invalidate();
-    }
-
     // Destination Tree Virtual Scroll State
     private float destinationVirtualScrollY = 0f;
     private float maxDestinationContentHeight = 0f;
@@ -57,7 +47,6 @@ public class SkiaMapperControl : SKControl {
     // Panel Dimension Metrics (Splitters)
     private float leftTreeWidth = 280f;
     private float rightTreeWidth = 280f;
-    private float logPanelHeight = 120f;
     private const float SplitterWidth = 5f;
 
     // Tool Palette Window Metrics
@@ -76,7 +65,6 @@ public class SkiaMapperControl : SKControl {
     private PointF canvasInstanceDragOffset;
 
     // Active Splitter/Line Drag Tracking
-    private bool isResizingLog = false;
     private bool isResizingLeft = false;
     private bool isResizingRight = false;
     private bool isCanvasDirty = false;
@@ -117,8 +105,6 @@ public class SkiaMapperControl : SKControl {
         }
     }
 
-
-
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public List<FunctoidCategory> FunctoidCategories { get; set; } = [];
 
@@ -141,8 +127,8 @@ public class SkiaMapperControl : SKControl {
     private readonly SKFont _headerTitleFont = new(SKTypeface.FromFamilyName("Segoe UI", SKFontStyleWeight.Bold, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright), 11f);
     private readonly SKFont _ghostFont = new(SKTypeface.Default, 12f);
 
-    private SKTypeface iconTypeface;
-    private SKFont iconFont;
+    private SKTypeface? iconTypeface;
+    private SKFont? iconFont;
 
     #endregion Properties and Fields
 
@@ -188,7 +174,7 @@ public class SkiaMapperControl : SKControl {
             // Fallback font handling
         }
 
-        // 4. Instantiate & Wire Up Segregated Source Panel Control
+        // 4. Instantiate & Wire Up Segregated Source & Destination Panel Controls
         InitializeSourcePanelControl();
         InitializeDestinationPanelControl();
     }
@@ -199,7 +185,6 @@ public class SkiaMapperControl : SKControl {
             Width = (int)leftTreeWidth
         };
 
-        // Wire up callbacks
         SourcePanelControl.NodeDragStarted += (s, args) => {
             dragSource = new ConnectionEndpoint {
                 Type = ConnectionEndpointType.SourceNode,
@@ -216,16 +201,7 @@ public class SkiaMapperControl : SKControl {
         };
 
         SourcePanelControl.SourceSchemaReloaded += (s, args) => {
-            ActiveFunctoids.Clear();
-            Connections.Clear();
-            dragSource = null;
-            draggingCanvasInstance = null;
-            selectedCanvasInstance = null;
-            selectedConnection = null;
-            contextTargetInstance = null;
-            contextTargetConnection = null;
-            isCanvasDirty = false;
-            Invalidate();
+            ResetCanvasState();
         };
 
         this.Controls.Add(SourcePanelControl);
@@ -242,31 +218,35 @@ public class SkiaMapperControl : SKControl {
         };
 
         DestinationPanelControl.DestinationSchemaReloaded += (s, args) => {
-            ActiveFunctoids.Clear();
-            Connections.Clear();
-            dragSource = null;
-            draggingCanvasInstance = null;
-            selectedCanvasInstance = null;
-            selectedConnection = null;
-            contextTargetInstance = null;
-            contextTargetConnection = null;
-            isCanvasDirty = false;
-            Invalidate();
+            ResetCanvasState();
         };
 
         this.Controls.Add(DestinationPanelControl);
+    }
+
+    private void ResetCanvasState() {
+        ActiveFunctoids.Clear();
+        Connections.Clear();
+        dragSource = null;
+        draggingCanvasInstance = null;
+        selectedCanvasInstance = null;
+        selectedConnection = null;
+        contextTargetInstance = null;
+        contextTargetConnection = null;
+        isCanvasDirty = false;
+        Invalidate();
     }
 
     protected override void OnLayout(LayoutEventArgs levent) {
         base.OnLayout(levent);
         if (SourcePanelControl != null) {
             SourcePanelControl.Location = new System.Drawing.Point(0, 0);
-            SourcePanelControl.Size = new System.Drawing.Size((int)leftTreeWidth, (int)(Height - logPanelHeight));
+            SourcePanelControl.Size = new System.Drawing.Size((int)leftTreeWidth, Height);
         }
         if (DestinationPanelControl != null) {
             int rightLeft = (int)(Width - rightTreeWidth);
             DestinationPanelControl.Location = new System.Drawing.Point(rightLeft, 0);
-            DestinationPanelControl.Size = new System.Drawing.Size((int)rightTreeWidth, (int)(Height - logPanelHeight));
+            DestinationPanelControl.Size = new System.Drawing.Size((int)rightTreeWidth, Height);
         }
     }
 
@@ -319,13 +299,12 @@ public class SkiaMapperControl : SKControl {
             AutoFadeMessageBox.Show("Error during xslt transformation, Error copied to clipboard", "failed", 5000);
         }
     }
-    //== 311
+
     private void SkiaMapperControl_MouseWheel(object? sender, MouseEventArgs e) {
-        float mainContentHeight = Height - logPanelHeight;
         float centerLeft = leftTreeWidth;
         float centerRight = Width - rightTreeWidth;
 
-        if (e.X >= centerLeft && e.X <= centerRight && e.Y < mainContentHeight) {
+        if (e.X >= centerLeft && e.X <= centerRight) {
             FunctoidInstance? hoveredFunctoid = ActiveFunctoids.LastOrDefault(f => {
                 float absX = centerLeft + f.X;
                 return e.X >= absX && e.X <= absX + f.Width &&
@@ -359,8 +338,8 @@ public class SkiaMapperControl : SKControl {
             return;
         }
 
-        if (e.X > (Width - rightTreeWidth) && e.Y < mainContentHeight && e.Y > 32f) {
-            float viewableHeight = mainContentHeight - 32f;
+        if (e.X > centerRight && e.Y > 32f) {
+            float viewableHeight = Height - 32f;
             if (maxDestinationContentHeight <= viewableHeight) {
                 destinationVirtualScrollY = 0f;
                 Invalidate();
@@ -487,54 +466,6 @@ public class SkiaMapperControl : SKControl {
 
     #region Paint and Render methods
 
-    private float RenderTreeElement(SKCanvas canvas, SchemaNode node, float currentX, ref float currentY, bool isSourceTree, int currentDepth = 0, string parentPath = "") {
-        using var font = new SKFont(SKTypeface.Default, 12f);
-        using var textPaint = new SKPaint { Color = SKColors.Black, IsAntialias = true };
-        using var nodeBoxPaint = new SKPaint { Color = new SKColor(220, 230, 242), Style = SKPaintStyle.Fill };
-        using var nodeBorderPaint = new SKPaint { Color = new SKColor(120, 150, 180), Style = SKPaintStyle.Stroke, StrokeWidth = 1f };
-
-        float nodeHeight = 22f;
-        float indentSpacing = 15f;
-        float totalBranchHeight = nodeHeight + 4f;
-
-        string currentPath = string.IsNullOrEmpty(parentPath) ? node.Name : $"{parentPath}/{node.Name}";
-        float contentCenterY = currentY + (nodeHeight / 2f);
-        node.LastRenderedY = contentCenterY;
-        node.LastRenderedHeight = nodeHeight;
-
-        if (!isSourceTree) {
-            _destinationNodeYCache[currentPath] = contentCenterY;
-        }
-
-        float headerHeight = 32f;
-        float scrollY = destinationVirtualScrollY;
-        float screenRowTop = headerHeight + 8f + scrollY + currentY;
-
-        float absoluteLeft = (Width - rightTreeWidth) + 4f;
-        float absoluteRight = Width - 4f;
-
-        SKRect rowRect = new SKRect(absoluteLeft, screenRowTop, absoluteRight, screenRowTop + nodeHeight);
-
-        canvas.Save();
-        canvas.ClipRect(rowRect);
-        canvas.DrawRoundRect(rowRect, 2f, 2f, nodeBoxPaint);
-        canvas.DrawRoundRect(rowRect, 2f, 2f, nodeBorderPaint);
-
-        string expandGlyph = node.Children.Count > 0 ? (node.IsExpanded ? "▼ " : "► ") : "  ";
-        float textStartX = absoluteLeft + 6f + (currentDepth * indentSpacing);
-        canvas.DrawText($"{expandGlyph}{node.Name}", textStartX, screenRowTop + 16f, font, textPaint);
-        canvas.Restore();
-
-        currentY += nodeHeight + 4f;
-
-        if (node.IsExpanded) {
-            foreach (var child in node.Children) {
-                totalBranchHeight += RenderTreeElement(canvas, child, currentX, ref currentY, isSourceTree, currentDepth + 1, currentPath);
-            }
-        }
-        return totalBranchHeight;
-    }
-
     protected override void OnPaintSurface(SKPaintSurfaceEventArgs e) {
         if (DesignMode || LicenseManager.UsageMode == LicenseUsageMode.Designtime) {
             return;
@@ -549,41 +480,26 @@ public class SkiaMapperControl : SKControl {
 
         float centerLeft = leftTreeWidth;
         float centerRight = w - rightTreeWidth;
-        float mainContentHeight = h - logPanelHeight;
 
         using var bgPaint = new SKPaint();
 
         // 1. Render Middle Panel Workspace Canvas
         bgPaint.Color = new SKColor(245, 247, 250);
-        canvas.DrawRect(centerLeft, 0, centerRight - centerLeft, mainContentHeight, bgPaint);
+        canvas.DrawRect(centerLeft, 0, centerRight - centerLeft, h, bgPaint);
         RenderActiveGridFunctoids(canvas, centerLeft);
 
-        // 2. Render Log Panel
-        bgPaint.Color = SKColors.Black;
-        canvas.DrawRect(0, mainContentHeight, w, logPanelHeight, bgPaint);
-
-        using var logFont = new SKFont(SKTypeface.FromFamilyName("Consolas", SKFontStyleWeight.Normal, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright), 11f);
-        using var logTextPaint = new SKPaint { Color = SKColors.Lime, IsAntialias = true };
-
-        float logY = mainContentHeight + 18f;
-        foreach (var msg in logMessages.TakeLast(5)) {
-            canvas.DrawText(msg, 12f, logY, logFont, logTextPaint);
-            logY += 18f;
-        }
-
-        // 3. Floating Tool Palette Window
+        // 2. Floating Tool Palette Window
         RenderFunctoidToolPalette(canvas);
 
-        // 4. Layout Splitter Bars
+        // 3. Layout Splitter Bars
         bgPaint.Color = SKColors.DarkGray;
-        canvas.DrawRect(leftTreeWidth - 2, 0, SplitterWidth, mainContentHeight, bgPaint);
-        canvas.DrawRect(centerRight - 3, 0, SplitterWidth, mainContentHeight, bgPaint);
-        canvas.DrawRect(0, mainContentHeight - 2, w, SplitterWidth, bgPaint);
+        canvas.DrawRect(leftTreeWidth - 2, 0, SplitterWidth, h, bgPaint);
+        canvas.DrawRect(centerRight - 3, 0, SplitterWidth, h, bgPaint);
 
-        // 5. Map Wire Connections
+        // 4. Map Wire Connections
         RenderMapConnections(canvas);
 
-        // 6. Live Dragging Connection Line
+        // 5. Live Dragging Connection Line
         if (dragSource != null) {
             using var dragPaint = new SKPaint { Color = SKColors.Orange, StrokeWidth = 2f, IsAntialias = true, Style = SKPaintStyle.Stroke };
             using var previewPath = new SKPath();
@@ -626,7 +542,7 @@ public class SkiaMapperControl : SKControl {
             canvas.DrawPath(previewPath, dragPaint);
         }
 
-        // 7. Ghost Palette Drag Box
+        // 6. Ghost Palette Drag Box
         if (draggingPaletteFunctoid != null) {
             using var ghostBoxPaint = new SKPaint { Color = new SKColor(52, 152, 219, 160), Style = SKPaintStyle.Fill, IsAntialias = true };
             using var ghostBorderPaint = new SKPaint { Color = new SKColor(41, 128, 185), Style = SKPaintStyle.Stroke, StrokeWidth = 1.5f, IsAntialias = true };
@@ -967,25 +883,6 @@ public class SkiaMapperControl : SKControl {
         return systemColor.IsKnownColor ? new SKColor(systemColor.R, systemColor.G, systemColor.B, systemColor.A) : new SKColor(220, 225, 230);
     }
 
-    private static SchemaNode? FindNodeWithFullPathAtPosition(SchemaNode node, float mouseY, string parentPath, ref string foundPath) {
-        string currentPath = string.IsNullOrEmpty(parentPath) ? node.Name : $"{parentPath}/{node.Name}";
-        float halfHeight = (node.LastRenderedHeight > 0 ? node.LastRenderedHeight : 22f) / 2f;
-
-        if (node.IsExpanded && node.Children != null) {
-            foreach (var child in node.Children) {
-                var found = FindNodeWithFullPathAtPosition(child, mouseY, currentPath, ref foundPath);
-                if (found != null) return found;
-            }
-        }
-
-        float tolerance = halfHeight + 2f;
-        if (mouseY >= node.LastRenderedY - tolerance && mouseY <= node.LastRenderedY + tolerance) {
-            foundPath = currentPath;
-            return node;
-        }
-        return null;
-    }
-
     private MappingConnection? FindConnectionAtPosition(float mouseX, float mouseY, float maxDistance = 12f) {
         if (Connections == null) return null;
 
@@ -1031,7 +928,6 @@ public class SkiaMapperControl : SKControl {
     protected override void OnMouseDown(MouseEventArgs e) {
         lastMousePos = new PointF(e.X, e.Y);
         this.Focus();
-        float mainContentHeight = Height - logPanelHeight;
         float headerHeight = 32f;
         float centerLeft = leftTreeWidth;
         float centerRight = Width - rightTreeWidth;
@@ -1039,7 +935,7 @@ public class SkiaMapperControl : SKControl {
         switch (e.Button) {
             case MouseButtons.Left:
                 // Expand / Collapse Chevron Intercept: Destination Tree
-                if (e.Y > headerHeight && e.Y < mainContentHeight && e.X > centerRight && DestinationRoot != null) {
+                if (e.Y > headerHeight && e.X > centerRight && DestinationRoot != null) {
                     float contentMouseY = e.Y - (headerHeight + 8f + destinationVirtualScrollY);
                     float traversalY = 0f;
                     if (TryToggleNodeExpansion(DestinationRoot, contentMouseY, e.X, centerRight, 0, ref traversalY)) {
@@ -1049,8 +945,8 @@ public class SkiaMapperControl : SKControl {
                 }
 
                 // Destination Panel Scrollbar Intercept
-                if (e.X > centerRight && e.Y >= headerHeight && e.Y < mainContentHeight) {
-                    float destViewableHeight = mainContentHeight - headerHeight;
+                if (e.X > centerRight && e.Y >= headerHeight) {
+                    float destViewableHeight = Height - headerHeight;
                     if (maxDestinationContentHeight > destViewableHeight) {
                         float scrollbarWidth = 5f;
                         float trackLeft = Width - scrollbarWidth - 4f;
@@ -1091,7 +987,7 @@ public class SkiaMapperControl : SKControl {
                             if (editor.ShowDialog() == DialogResult.OK) {
                                 File.WriteAllText(MainForm.DestinationPath, editor.ScriptContent);
                                 this.DestinationRoot = MainForm.LoadSchemaFromFile(MainForm.DestinationPath);
-                                LogMessage($"Destination Schema updated: {MainForm.DestinationPath}");
+                                MainForm.LogSink?.Invoke($"Destination Schema updated: {MainForm.DestinationPath}", "INFO", nameof(OnMouseDown));
                                 Invalidate();
                             }
                         } catch (Exception ex) {
@@ -1113,17 +1009,13 @@ public class SkiaMapperControl : SKControl {
                     using var ofd = new OpenFileDialog { Filter = "XML Files (*.xml)|*.xml|All Files (*.*)|*.*", Title = "Select Destination Target XML Schema" };
                     if (ofd.ShowDialog() == DialogResult.OK) {
                         MainForm.DestinationPath = ofd.FileName;
-                        ActiveFunctoids.Clear();
-                        Connections.Clear();
-                        dragSource = null;
-                        draggingCanvasInstance = null;
+                        ResetCanvasState();
                         try {
                             this.DestinationRoot = MainForm.LoadSchemaFromFile(ofd.FileName);
                         } catch (Exception ex) {
                             MessageBox.Show($"Failed to load destination schema tree:\n{ex.Message}", "Schema Load Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
                             this.DestinationRoot = null;
                         }
-                        isCanvasDirty = false;
                         Invalidate();
                     }
                     return;
@@ -1136,12 +1028,12 @@ public class SkiaMapperControl : SKControl {
                 }
 
                 // Canvas Functoids Intercept
-                if (e.X > centerLeft && e.X < centerRight && e.Y < mainContentHeight) {
+                if (e.X > centerLeft && e.X < centerRight) {
                     if (ProcessLeftClickCanvasFunctoids(e, centerLeft)) return;
                 }
 
                 // UI Layout Splitters Intercept
-                if (ProcessLeftClickLayoutSplitters(e, mainContentHeight, centerLeft, centerRight)) return;
+                if (ProcessLeftClickLayoutSplitters(e, centerLeft, centerRight)) return;
 
                 // Canvas Wire Selection Intercept
                 ProcessLeftClickWireSelection(e);
@@ -1150,7 +1042,7 @@ public class SkiaMapperControl : SKControl {
             case MouseButtons.Right:
                 if (paletteBounds.Contains(e.X, e.Y)) return;
 
-                if (e.X > centerLeft && e.X < centerRight && e.Y < mainContentHeight) {
+                if (e.X > centerLeft && e.X < centerRight) {
                     if (ProcessRightClickCanvasFunctoids(e, centerLeft)) return;
                 }
 
@@ -1185,17 +1077,11 @@ public class SkiaMapperControl : SKControl {
 
                 case var loc when clearBtnRect.Contains(loc.X, loc.Y):
                     if (MessageBox.Show("Are you sure you want to completely clear the canvas?", "Clear Canvas", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes) {
-                        ActiveFunctoids.Clear();
-                        Connections.Clear();
-                        dragSource = null;
-                        draggingCanvasInstance = null;
-                        isCanvasDirty = false;
-                        Invalidate();
+                        ResetCanvasState();
                     }
                     return;
 
                 case var loc when saveBtnRect.Contains(loc.X, loc.Y):
-                    logMessages.Clear();
                     string buildXsltPath(string src, string dest) => Path.Combine(Path.GetDirectoryName(dest) ?? string.Empty, $"{Path.GetFileNameWithoutExtension(src)}_{Path.GetFileNameWithoutExtension(dest)}.xslt");
                     MainForm.XsltPath = buildXsltPath(MainForm.SourcePath, MainForm.DestinationPath);
 
@@ -1212,7 +1098,7 @@ public class SkiaMapperControl : SKControl {
                             using var writer = new StreamWriter(sfd.FileName);
                             serializer.Serialize(writer, state);
 
-                            LogMessage($"Saved Mapping XSLT: {sfd.FileName}");
+                            MainForm.LogSink?.Invoke($"Saved Mapping XSLT: {sfd.FileName}", "INFO", nameof(ProcessLeftClickToolPalette));
                             isCanvasDirty = false;
                             Invalidate();
                         }
@@ -1307,12 +1193,7 @@ public class SkiaMapperControl : SKControl {
         return false;
     }
 
-    private bool ProcessLeftClickLayoutSplitters(MouseEventArgs e, float mainContentHeight, float centerLeft, float centerRight) {
-        if (Math.Abs(e.Y - mainContentHeight) < SplitterWidth) {
-            isResizingLog = true;
-            Capture = true;
-            return true;
-        }
+    private bool ProcessLeftClickLayoutSplitters(MouseEventArgs e, float centerLeft, float centerRight) {
         if (Math.Abs(e.X - centerLeft) < SplitterWidth) {
             isResizingLeft = true;
             Capture = true;
@@ -1398,7 +1279,6 @@ public class SkiaMapperControl : SKControl {
         lastMousePos = new PointF(e.X, e.Y);
         float centerLeft = leftTreeWidth;
         float centerRight = Width - rightTreeWidth;
-        float mainContentHeight = Height - logPanelHeight;
 
         if (draggingCanvasInstance != null) {
             float proposedCanvasX = (e.X - centerLeft) - canvasInstanceDragOffset.X;
@@ -1409,7 +1289,7 @@ public class SkiaMapperControl : SKControl {
             if (proposedCanvasX + draggingCanvasInstance.Width > maxCanvasWidth) proposedCanvasX = maxCanvasWidth - draggingCanvasInstance.Width;
 
             if (proposedCanvasY < 0) proposedCanvasY = 0;
-            if (proposedCanvasY + draggingCanvasInstance.Height > mainContentHeight) proposedCanvasY = mainContentHeight - draggingCanvasInstance.Height;
+            if (proposedCanvasY + draggingCanvasInstance.Height > Height) proposedCanvasY = Height - draggingCanvasInstance.Height;
 
             draggingCanvasInstance.X = proposedCanvasX;
             draggingCanvasInstance.Y = proposedCanvasY;
@@ -1434,12 +1314,7 @@ public class SkiaMapperControl : SKControl {
             return;
         }
 
-        if (isResizingLog) {
-            logPanelHeight = Height - e.Y;
-            PerformLayout();
-            Invalidate();
-            return;
-        } else if (isResizingLeft) {
+        if (isResizingLeft) {
             leftTreeWidth = Math.Max(150f, e.X);
             PerformLayout();
             Invalidate();
@@ -1458,8 +1333,6 @@ public class SkiaMapperControl : SKControl {
             } else {
                 Cursor = Cursors.SizeAll;
             }
-        } else if (Math.Abs(e.Y - mainContentHeight) < SplitterWidth) {
-            Cursor = Cursors.HSplit;
         } else if (Math.Abs(e.X - leftTreeWidth) < SplitterWidth || Math.Abs(e.X - (Width - rightTreeWidth)) < SplitterWidth) {
             Cursor = Cursors.VSplit;
         } else {
@@ -1470,17 +1343,16 @@ public class SkiaMapperControl : SKControl {
     protected override void OnMouseUp(MouseEventArgs e) {
         float centerLeft = leftTreeWidth;
         float centerRight = Width - rightTreeWidth;
-        float mainContentHeight = Height - logPanelHeight;
 
         if (draggingPaletteFunctoid != null) {
-            if (e.X > centerLeft && e.X < centerRight && e.Y < mainContentHeight) {
+            if (e.X > centerLeft && e.X < centerRight) {
                 float localX = (e.X - centerLeft) - paletteItemDragOffset.X;
                 float localY = e.Y - paletteItemDragOffset.Y;
 
                 if (localX < 0) localX = 0;
                 if (localX + 110f > (centerRight - centerLeft)) localX = (centerRight - centerLeft) - 110f;
                 if (localY < 0) localY = 0;
-                if (localY + 36f > mainContentHeight) localY = mainContentHeight - 36f;
+                if (localY + 36f > Height) localY = Height - 36f;
 
                 string defaultMethodName = ExtractMethodNameFromTemplate(
                     draggingPaletteFunctoid.ScriptTemplate,
@@ -1516,8 +1388,7 @@ public class SkiaMapperControl : SKControl {
         if (dragSource != null) {
             ConnectionEndpoint? dragTarget = null;
 
-            // Check if dropped onto the Destination Panel control area (inclusive of exact right edge boundary)
-            if (e.X >= centerRight && e.X <= Width && e.Y < mainContentHeight && DestinationRoot != null) {
+            if (e.X >= centerRight && e.X <= Width && DestinationRoot != null) {
                 Point clientPoint = DestinationPanelControl.PointToClient(this.PointToScreen(new Point((int)e.X, (int)e.Y)));
                 string? matchedPath = DestinationPanelControl?.HitTestNodePath(clientPoint.Y);
 
@@ -1528,9 +1399,7 @@ public class SkiaMapperControl : SKControl {
                         InputIndex = 0
                     };
                 }
-            }
-            // Check if dropped onto an active Functoid input port on the middle canvas
-            else if (e.X > centerLeft && e.X < centerRight && e.Y < mainContentHeight) {
+            } else if (e.X > centerLeft && e.X < centerRight) {
                 foreach (var instance in ActiveFunctoids) {
                     float absoluteX = centerLeft + instance.X;
                     SKRect itemRect = new(absoluteX, instance.Y, absoluteX + instance.Width, instance.Y + instance.Height);
@@ -1590,7 +1459,6 @@ public class SkiaMapperControl : SKControl {
 
         draggingCanvasInstance = null;
         isDraggingPalette = false;
-        isResizingLog = false;
         isResizingLeft = false;
         isResizingRight = false;
         isDraggingDestinationScrollbar = false;
@@ -1600,13 +1468,10 @@ public class SkiaMapperControl : SKControl {
         if (source == null) return SKPoint.Empty;
 
         if (source.Type == ConnectionEndpointType.SourceNode) {
-            // Query the segregated control for the exact tracked workspace Y-coordinate
             float? workspaceY = SourcePanelControl?.GetNodeWorkspaceY(source.NodePath);
             if (workspaceY.HasValue) {
                 return new SKPoint(leftTreeWidth, workspaceY.Value);
             }
-
-            // Fallback if the node is collapsed or not currently rendered in view
             return new SKPoint(leftTreeWidth, 40f);
         }
 
@@ -1621,7 +1486,6 @@ public class SkiaMapperControl : SKControl {
 
         return SKPoint.Empty;
     }
-
 
     private SKPoint GetTargetEndpointLocation(ConnectionEndpoint target) {
         if (target == null) return SKPoint.Empty;
@@ -1647,6 +1511,7 @@ public class SkiaMapperControl : SKControl {
         }
         return SKPoint.Empty;
     }
+
     private static string ExtractMethodNameFromTemplate(string template, string functoidName, int functoidId) {
         if (string.IsNullOrWhiteSpace(template)) {
             return $"Transform_{functoidName.Replace(" ", "")}_{functoidId}";
@@ -1672,11 +1537,14 @@ public class SkiaMapperControl : SKControl {
             using var reader = new StringReader(xmlContent);
             var serializer = new XmlSerializer(typeof(MappingProjectState));
             if (serializer.Deserialize(reader) is MappingProjectState state) {
-
                 if (!string.IsNullOrWhiteSpace(state.SourceSchemaPath) && File.Exists(state.SourceSchemaPath)) {
-                    MainForm.SourcePath = state.SourceSchemaPath;
-                    SourcePanelControl.SourcePath = state.SourceSchemaPath;
-                    SourcePanelControl.SourceRoot = MainForm.LoadSchemaFromFile(state.SourceSchemaPath);
+                    if (state.SourceSchemaPath.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase)) {
+                        SourcePanelControl.LoadSourceDocumentSchema(state.SourceSchemaPath);
+                    } else {
+                        MainForm.SourcePath = state.SourceSchemaPath;
+                        SourcePanelControl.SourcePath = state.SourceSchemaPath;
+                        SourcePanelControl.SourceRoot = MainForm.LoadSchemaFromFile(state.SourceSchemaPath);
+                    }
                 }
 
                 if (!string.IsNullOrWhiteSpace(state.DestinationSchemaPath) && File.Exists(state.DestinationSchemaPath)) {
@@ -1686,19 +1554,23 @@ public class SkiaMapperControl : SKControl {
 
                 ActiveFunctoids.Clear();
                 if (state.ActiveFunctoids != null) {
-                    foreach (var f in state.ActiveFunctoids) ActiveFunctoids.Add(f);
+                    foreach (var f in state.ActiveFunctoids) {
+                        ActiveFunctoids.Add(f);
+                    }
                 }
 
                 Connections.Clear();
                 if (state.Connections != null) {
-                    foreach (var c in state.Connections) Connections.Add(c);
+                    foreach (var c in state.Connections) {
+                        Connections.Add(c);
+                    }
                 }
 
                 isCanvasDirty = false;
                 Invalidate();
             }
         } catch (Exception ex) {
-            MessageBox.Show($"Failed to load mapping project:\n{ex.Message}", "Deserialization Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            ErrorHelper.HandleException(ex, "Failed to load mapping project");
         }
     }
 
@@ -1731,20 +1603,31 @@ public class SkiaMapperControl : SKControl {
 
     private void RehydrateFromXslt(string xsltPath) {
         try {
-            if (!File.Exists(xsltPath)) return;
+            if (string.IsNullOrWhiteSpace(xsltPath) || !File.Exists(xsltPath)) return;
+
+            MainForm.XsltPath = xsltPath;
             string content = File.ReadAllText(xsltPath);
 
-            var sourceMatch = System.Text.RegularExpressions.Regex.Match(content, @"<!--\s*SourcePath:\s*(.*?)\s*-->");
+            var regexOptions = System.Text.RegularExpressions.RegexOptions.IgnoreCase;
+            var timeout = TimeSpan.FromSeconds(1);
+
+            var sourceMatch = System.Text.RegularExpressions.Regex.Match(
+                content, @"<!--\s*SourcePath:\s*(.*?)\s*-->", regexOptions, timeout);
             if (sourceMatch.Success) {
                 string srcPath = sourceMatch.Groups[1].Value.Trim();
                 if (File.Exists(srcPath)) {
-                    MainForm.SourcePath = srcPath;
-                    SourcePanelControl.SourcePath = srcPath;
-                    SourcePanelControl.SourceRoot = MainForm.LoadSchemaFromFile(srcPath);
+                    if (srcPath.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase)) {
+                        SourcePanelControl.LoadSourceDocumentSchema(srcPath);
+                    } else {
+                        MainForm.SourcePath = srcPath;
+                        SourcePanelControl.SourcePath = srcPath;
+                        SourcePanelControl.SourceRoot = MainForm.LoadSchemaFromFile(srcPath);
+                    }
                 }
             }
 
-            var destMatch = System.Text.RegularExpressions.Regex.Match(content, @"<!--\s*DestinationPath:\s*(.*?)\s*-->");
+            var destMatch = System.Text.RegularExpressions.Regex.Match(
+                content, @"<!--\s*DestinationPath:\s*(.*?)\s*-->", regexOptions, timeout);
             if (destMatch.Success) {
                 string destPath = destMatch.Groups[1].Value.Trim();
                 if (File.Exists(destPath)) {
@@ -1755,7 +1638,7 @@ public class SkiaMapperControl : SKControl {
 
             this.Invalidate();
         } catch (Exception ex) {
-            System.Diagnostics.Debug.WriteLine($"[REHYDRATE ERROR] {ex.Message}");
+            ErrorHelper.HandleException(ex, "Failed to rehydrate from XSLT");
         }
     }
     #region Script Modification & Connection Pruning Helpers
@@ -1767,7 +1650,6 @@ public class SkiaMapperControl : SKControl {
     public void OnFunctoidScriptModified(FunctoidInstance instance) {
         if (instance == null) return;
 
-        // 1. Force Roslyn to re-parse the altered method signature code block
         string? updatedCode = instance.CustomScriptBody;
         int parsedSlotsCount = 0;
 
@@ -1779,17 +1661,13 @@ public class SkiaMapperControl : SKControl {
                 instance.Definition.InputParametersCount = parsedSlotsCount;
             }
 
-            // Derive and update the method name from the script body
             string extractedName = ExtractMethodNameFromTemplate(updatedCode, instance.Definition?.Name ?? "Functoid", 0);
             if (!string.IsNullOrWhiteSpace(extractedName)) {
                 instance.CustomMethodName = extractedName;
             }
         }
 
-        // 2. Prune obsolete connections targeting ports that no longer exist
         PruneOrphanedConnections(instance);
-
-        // 3. Force canvas redraw to reflect slot layout changes
         Invalidate();
     }
 
@@ -1816,5 +1694,4 @@ public class SkiaMapperControl : SKControl {
     }
 
     #endregion
-
 }

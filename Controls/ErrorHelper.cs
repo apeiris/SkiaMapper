@@ -1,14 +1,20 @@
 ﻿using Microsoft.Data.SqlClient;
 using System;
 using System.Collections.Generic;
+using System.Drawing;
+using System.Runtime.CompilerServices;
 using System.Text;
+using System.Windows.Forms;
 
 namespace SkiaMapper.Controls {
     public static class ErrorHelper {
         /// <summary>
-        /// Displays an error message box and copies the complete exception message and stack trace to the clipboard.
+        /// Logs the exception to MainForm's bottom panel, copies diagnostic details to the clipboard, and displays an error dialog.
         /// </summary>
-        public static void HandleException(Exception ex, string title = "Execution Error") {
+        public static void HandleException(
+            Exception ex,
+            string title = "Execution Error",
+            [CallerMemberName] string caller = "") {
             var errorDetails = new StringBuilder();
             errorDetails.AppendLine($"=== ERROR MESSAGE ===");
             errorDetails.AppendLine(ex.Message);
@@ -27,6 +33,11 @@ namespace SkiaMapper.Controls {
             }
 
             string fullErrorText = errorDetails.ToString();
+
+            // Forward concise error summary to MainForm's bottom log panel
+            string logSummary = $"{title}: {ex.Message}" +
+                                (ex.InnerException != null ? $" -> {ex.InnerException.Message}" : string.Empty);
+            MainForm.LogSink?.Invoke(logSummary, "ERROR", caller);
 
             // Copy complete diagnostic log to Clipboard safely
             try {
@@ -48,10 +59,17 @@ namespace SkiaMapper.Controls {
     public class AutoFadeMessageBox : Form {
         private System.Windows.Forms.Timer? _fadeTimer;
 
-        public static void Show(string message, string title = "Notification", int durationMs = 2000) {
+        public static void Show(
+            string message,
+            string title = "Notification",
+            int durationMs = 2000,
+            [CallerMemberName] string caller = "") {
+            // Mirror transient toast notifications into the bottom log panel
+            MainForm.LogSink?.Invoke($"{title}: {message}", "INFO", caller);
+
             // Ensure thread safety if called from background threads
             if (Application.OpenForms.Count > 0 && Application.OpenForms[0].InvokeRequired) {
-                Application.OpenForms[0].Invoke(new Action(() => Show(message, title, durationMs)));
+                Application.OpenForms[0].Invoke(new Action(() => Show(message, title, durationMs, caller)));
                 return;
             }
 
@@ -107,9 +125,4 @@ namespace SkiaMapper.Controls {
             _fadeTimer.Start();
         }
     }
-
-
-
-
-    }
-
+}

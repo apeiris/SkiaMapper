@@ -17,6 +17,13 @@ namespace SkiaMapper {
             tcMain = new TabControl();
             tbpMapper = new TabPage();
             mapperControl = new SkiaMapper.Controls.SkiaMapperControl();
+            splitterBottomLog = new Splitter();
+            panelBottomLog = new Panel();
+            rtbLog = new RichTextBox();
+            panelLogHeader = new Panel();
+            lblLogTitle = new Label();
+            btnClearLog = new Button();
+            chkAutoScroll = new CheckBox();
             tbpRepository = new TabPage();
             pnlRepo = new TableLayoutPanel();
             lblSource = new Label();
@@ -30,6 +37,8 @@ namespace SkiaMapper {
             btnBrowseXslt = new Button();
             tcMain.SuspendLayout();
             tbpMapper.SuspendLayout();
+            panelBottomLog.SuspendLayout();
+            panelLogHeader.SuspendLayout();
             tbpRepository.SuspendLayout();
             pnlRepo.SuspendLayout();
             SuspendLayout();
@@ -48,6 +57,8 @@ namespace SkiaMapper {
             // tbpMapper
             // 
             tbpMapper.Controls.Add(mapperControl);
+            tbpMapper.Controls.Add(splitterBottomLog);
+            tbpMapper.Controls.Add(panelBottomLog);
             tbpMapper.Location = new Point(4, 24);
             tbpMapper.Name = "tbpMapper";
             tbpMapper.Padding = new Padding(3);
@@ -61,8 +72,91 @@ namespace SkiaMapper {
             mapperControl.Dock = DockStyle.Fill;
             mapperControl.Location = new Point(3, 3);
             mapperControl.Name = "mapperControl";
-            mapperControl.Size = new Size(1086, 716);
+            mapperControl.Size = new Size(1086, 562);
             mapperControl.TabIndex = 0;
+            // 
+            // splitterBottomLog
+            // 
+            splitterBottomLog.BackColor = SystemColors.ControlDark;
+            splitterBottomLog.Dock = DockStyle.Bottom;
+            splitterBottomLog.Location = new Point(3, 565);
+            splitterBottomLog.MinExtra = 200;
+            splitterBottomLog.MinSize = 60;
+            splitterBottomLog.Name = "splitterBottomLog";
+            splitterBottomLog.Size = new Size(1086, 4);
+            splitterBottomLog.TabIndex = 1;
+            splitterBottomLog.TabStop = false;
+            // 
+            // panelBottomLog
+            // 
+            panelBottomLog.Controls.Add(rtbLog);
+            panelBottomLog.Controls.Add(panelLogHeader);
+            panelBottomLog.Dock = DockStyle.Bottom;
+            panelBottomLog.Location = new Point(3, 569);
+            panelBottomLog.Name = "panelBottomLog";
+            panelBottomLog.Size = new Size(1086, 150);
+            panelBottomLog.TabIndex = 2;
+            // 
+            // panelLogHeader
+            // 
+            panelLogHeader.BackColor = Color.FromArgb(240, 240, 240);
+            panelLogHeader.Controls.Add(chkAutoScroll);
+            panelLogHeader.Controls.Add(btnClearLog);
+            panelLogHeader.Controls.Add(lblLogTitle);
+            panelLogHeader.Dock = DockStyle.Top;
+            panelLogHeader.Location = new Point(0, 0);
+            panelLogHeader.Name = "panelLogHeader";
+            panelLogHeader.Size = new Size(1086, 26);
+            panelLogHeader.TabIndex = 0;
+            // 
+            // lblLogTitle
+            // 
+            lblLogTitle.Dock = DockStyle.Left;
+            lblLogTitle.Font = new Font("Segoe UI", 9F, FontStyle.Bold);
+            lblLogTitle.Location = new Point(0, 0);
+            lblLogTitle.Name = "lblLogTitle";
+            lblLogTitle.Size = new Size(200, 26);
+            lblLogTitle.TabIndex = 0;
+            lblLogTitle.Text = "  Execution & Mapping Log";
+            lblLogTitle.TextAlign = ContentAlignment.MiddleLeft;
+            // 
+            // chkAutoScroll
+            // 
+            chkAutoScroll.Checked = true;
+            chkAutoScroll.CheckState = CheckState.Checked;
+            chkAutoScroll.Dock = DockStyle.Right;
+            chkAutoScroll.Location = new Point(926, 0);
+            chkAutoScroll.Name = "chkAutoScroll";
+            chkAutoScroll.Size = new Size(95, 26);
+            chkAutoScroll.TabIndex = 1;
+            chkAutoScroll.Text = "Auto-scroll";
+            chkAutoScroll.UseVisualStyleBackColor = true;
+            // 
+            // btnClearLog
+            // 
+            btnClearLog.Dock = DockStyle.Right;
+            btnClearLog.FlatStyle = FlatStyle.System;
+            btnClearLog.Location = new Point(1021, 0);
+            btnClearLog.Name = "btnClearLog";
+            btnClearLog.Size = new Size(65, 26);
+            btnClearLog.TabIndex = 2;
+            btnClearLog.Text = "Clear";
+            btnClearLog.UseVisualStyleBackColor = true;
+            // 
+            // rtbLog
+            // 
+            rtbLog.BackColor = Color.FromArgb(24, 24, 27);
+            rtbLog.BorderStyle = BorderStyle.None;
+            rtbLog.Dock = DockStyle.Fill;
+            rtbLog.Font = new Font("Consolas", 9.5F);
+            rtbLog.ForeColor = Color.FromArgb(228, 228, 231);
+            rtbLog.Location = new Point(0, 26);
+            rtbLog.Name = "rtbLog";
+            rtbLog.ReadOnly = true;
+            rtbLog.Size = new Size(1086, 124);
+            rtbLog.TabIndex = 1;
+            rtbLog.Text = "";
+            rtbLog.WordWrap = false;
             // 
             // tbpRepository
             // 
@@ -192,6 +286,8 @@ namespace SkiaMapper {
             this.TextChanged += MainForm_TextChanged;
             tcMain.ResumeLayout(false);
             tbpMapper.ResumeLayout(false);
+            panelBottomLog.ResumeLayout(false);
+            panelLogHeader.ResumeLayout(false);
             tbpRepository.ResumeLayout(false);
             tbpRepository.PerformLayout();
             pnlRepo.ResumeLayout(false);
@@ -200,10 +296,7 @@ namespace SkiaMapper {
         }
 
         private void MainForm_TextChanged(object sender, EventArgs e) {
-
-        //ErrorHelper.HandleException($"MainForm Text Changed: {this.Text}", "MainForm", 3000);
-        
-       // Log.Info($"MainForm Text Changed: {this.Text}");
+            // AppendLog($"MainForm Text Changed: {this.Text}");
         }
 
         #endregion
@@ -222,5 +315,12 @@ namespace SkiaMapper {
         public System.Windows.Forms.TextBox txtXsltFile;
         private System.Windows.Forms.Button btnBrowseXslt;
         private SkiaMapper.Controls.SkiaMapperControl mapperControl;
+        private System.Windows.Forms.Splitter splitterBottomLog;
+        private System.Windows.Forms.Panel panelBottomLog;
+        private System.Windows.Forms.Panel panelLogHeader;
+        private System.Windows.Forms.Label lblLogTitle;
+        private System.Windows.Forms.Button btnClearLog;
+        private System.Windows.Forms.CheckBox chkAutoScroll;
+        private System.Windows.Forms.RichTextBox rtbLog;
     }
 }
