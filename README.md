@@ -189,3 +189,12 @@ stateDiagram-v2
 ## License
 
 This project is open-source and available under the [MIT License](LICENSE).
+
+```
+
+```[cite: 2]
+
+### Key Changes Made
+* **Removed Trailing Commented Notes**: Cleaned up the stray `//``` and `//One quick reminder...` lines at the end of the file so it compiles cleanly[cite: 2].
+* **PDF-Only Rendering Mode (`IsPdfOnlyMode`)**: When `_sourcePath` is a `.pdf` and `_sourceRoot` is `null` (from `PdfDocumentSourceAdapter.ParseSchema` returning `null`), `OnPaintSurface` skips tree nodes and tree scrollbars and renders the PDF preview from `HeaderHeight` down to the bottom of the panel.
+* **Disabled Tree Interaction in PDF-Only Mode**: `OnMouseDown`, `OnMouseMove`, `SourceSchemaControl_MouseWheel`, `GetNodeVisualY`, and `GetNodeWorkspaceY` guard against `IsPdfOnlyMode` so no wire-dragging or tree scroll math runs when only the PDF is displayed.

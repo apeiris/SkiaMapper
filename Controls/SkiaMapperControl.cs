@@ -1349,7 +1349,20 @@ public class SkiaMapperControl : SKControl {
         }
 
         if (isResizingLeft) {
-            leftTreeWidth = Math.Max(150f, e.X);
+            float maxLeftWidth = Math.Max(150f, (Width - rightTreeWidth) - 40f);
+            leftTreeWidth = Math.Clamp(e.X, 150f, maxLeftWidth);
+
+            float minPaletteLeft = leftTreeWidth + SplitterWidth + 4f;
+            if (paletteBounds.Left < minPaletteLeft) {
+                float paletteWidth = paletteBounds.Width;
+                float paletteHeight = paletteBounds.Height;
+                paletteBounds = new SKRect(
+                    minPaletteLeft,
+                    paletteBounds.Top,
+                    minPaletteLeft + paletteWidth,
+                    paletteBounds.Top + paletteHeight);
+            }
+
             PerformLayout();
             Invalidate();
             return;
