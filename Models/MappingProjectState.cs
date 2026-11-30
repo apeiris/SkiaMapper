@@ -20,5 +20,9 @@ namespace SkiaMapper.Models {
         [XmlArray("Connections")]
         [XmlArrayItem("MappingConnection")]
         public List<MappingConnection> Connections { get; set; } = new();
+
+        [XmlArray("PdfMarkedRegions")]
+        [XmlArrayItem("PdfMarkedRegion")]
+        public List<PdfMarkedRegion> PdfMarkedRegions { get; set; } = new();
     }
 }

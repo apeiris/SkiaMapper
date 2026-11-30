@@ -8,7 +8,7 @@ namespace SkiaMapper.Adapters {
         string FormatName { get; }
         string FileFilter { get; }
         bool CanHandle(string filePath);
-        SchemaNode ParseSchema(string filePath);
+        SchemaNode? ParseSchema(string filePath);
     }
 
 }

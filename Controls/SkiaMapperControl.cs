@@ -190,6 +190,7 @@ public class SkiaMapperControl : SKControl {
                 Type = ConnectionEndpointType.SourceNode,
                 NodePath = args.NodePath
             };
+            SourcePanelControl.SetDraggingNodePath(args.NodePath);
             currentDragPoint = new PointF(args.ScreenPoint.X, args.ScreenPoint.Y);
             this.Capture = true;
             Invalidate();
@@ -202,6 +203,25 @@ public class SkiaMapperControl : SKControl {
 
         SourcePanelControl.SourceSchemaReloaded += (s, args) => {
             ResetCanvasState();
+        };
+
+        SourcePanelControl.MarkedRegionRemoved += (s, region) => {
+            if (region == null) return;
+            string regionNodePath = region.ToNodePath();
+            var staleWires = Connections
+                .Where(c => c.Source?.Type == ConnectionEndpointType.SourceNode &&
+                            string.Equals(c.Source.NodePath, regionNodePath, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            foreach (var wire in staleWires) {
+                Connections.Remove(wire);
+            }
+            SyncConnectedSourcePaths();
+            Invalidate();
+        };
+
+        SourcePanelControl.MarkedRegionsChanged += (s, args) => {
+            isCanvasDirty = true;
+            Invalidate();
         };
 
         this.Controls.Add(SourcePanelControl);
@@ -234,7 +254,17 @@ public class SkiaMapperControl : SKControl {
         contextTargetInstance = null;
         contextTargetConnection = null;
         isCanvasDirty = false;
+        SourcePanelControl?.SetDraggingNodePath(null);
+        SyncConnectedSourcePaths();
         Invalidate();
+    }
+
+    private void SyncConnectedSourcePaths() {
+        if (SourcePanelControl == null) return;
+        var sourcePaths = Connections
+            .Where(c => c.Source?.Type == ConnectionEndpointType.SourceNode && !string.IsNullOrEmpty(c.Source.NodePath))
+            .Select(c => c.Source.NodePath);
+        SourcePanelControl.SetConnectedNodePaths(sourcePaths);
     }
 
     protected override void OnLayout(LayoutEventArgs levent) {
@@ -252,6 +282,7 @@ public class SkiaMapperControl : SKControl {
 
     private void OnCanvasStructureChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e) {
         isCanvasDirty = true;
+        SyncConnectedSourcePaths();
     }
 
     private void BtnExecuteTransform_Click(object? sender, EventArgs e) {
@@ -273,7 +304,9 @@ public class SkiaMapperControl : SKControl {
             bool isPdf = !string.IsNullOrEmpty(MainForm.SourcePath) && MainForm.SourcePath.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase);
 
             if (isPdf) {
-                string pdfXmlContent = SkiaMapper.Adapters.PdfSourcePlugin.GetPdfContentAsXmlString(MainForm.SourcePath);
+                string pdfXmlContent = SourcePanelControl != null
+                    ? SourcePanelControl.BuildPdfSourceXml()
+                    : SkiaMapper.Adapters.PdfSourcePlugin.GetPdfContentAsXmlString(MainForm.SourcePath);
                 sourceXmlReader = XmlReader.Create(new StringReader(pdfXmlContent));
             } else {
                 sourceXmlReader = XmlReader.Create(MainForm.SourcePath);
@@ -1091,7 +1124,8 @@ public class SkiaMapperControl : SKControl {
                                 SourceSchemaPath = MainForm.SourcePath,
                                 DestinationSchemaPath = MainForm.DestinationPath,
                                 ActiveFunctoids = this.ActiveFunctoids.ToList(),
-                                Connections = this.Connections.ToList()
+                                Connections = this.Connections.ToList(),
+                                PdfMarkedRegions = this.SourcePanelControl?.MarkedRegions.ToList() ?? new()
                             };
 
                             var serializer = new XmlSerializer(typeof(MappingProjectState));
@@ -1453,6 +1487,7 @@ public class SkiaMapperControl : SKControl {
             }
 
             dragSource = null;
+            SourcePanelControl?.SetDraggingNodePath(null);
             Capture = false;
             Invalidate();
         }
@@ -1559,6 +1594,10 @@ public class SkiaMapperControl : SKControl {
                     }
                 }
 
+                if (state.PdfMarkedRegions != null && state.PdfMarkedRegions.Count > 0) {
+                    SourcePanelControl.SetMarkedRegions(state.PdfMarkedRegions);
+                }
+
                 Connections.Clear();
                 if (state.Connections != null) {
                     foreach (var c in state.Connections) {
@@ -1566,6 +1605,7 @@ public class SkiaMapperControl : SKControl {
                     }
                 }
 
+                SyncConnectedSourcePaths();
                 isCanvasDirty = false;
                 Invalidate();
             }

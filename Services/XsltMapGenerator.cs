@@ -250,6 +250,10 @@ namespace SkiaMapper.Services {
         private void AddValidPrefix(string? nodePath, HashSet<string> prefixes) {
             if (string.IsNullOrEmpty(nodePath)) return;
 
+            if (nodePath.StartsWith(PdfMarkedRegion.NodePathPrefix, StringComparison.OrdinalIgnoreCase)) {
+                return;
+            }
+
             // Ignore drive letters, absolute file paths, or PDF '@Text:' attribute displays
             if (nodePath.Contains(":\\") || nodePath.Contains(":/") || (nodePath.Length > 1 && nodePath[1] == ':') || nodePath.Contains("@Text:")) {
                 return;
@@ -454,6 +458,11 @@ namespace SkiaMapper.Services {
 
         private string ToValidXPath(string rawPath, string? qualifier = null) {
             if (string.IsNullOrEmpty(rawPath)) return string.Empty;
+
+            if (PdfMarkedRegion.TryParseRegionId(rawPath, out Guid regionId)) {
+                return $"PdfDocument/MarkedFields/Field[@Id='{regionId}']";
+            }
+
             Clipboard.Clear();
             Clipboard.SetText($"rawPath:{rawPath} qualifier:{qualifier}");
 

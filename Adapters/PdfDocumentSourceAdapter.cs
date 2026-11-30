@@ -1,22 +1,17 @@
-﻿using iText.Forms;
-using iText.Forms.Fields;
-using iText.Kernel.Pdf;
+﻿using iText.Kernel.Pdf;
 using iText.Kernel.Pdf.Canvas.Parser;
+using iText.Kernel.Pdf.Canvas.Parser.Data;
+using iText.Kernel.Pdf.Canvas.Parser.Listener;
 using SkiaMapper.Models;
-using SkiaSharp;
 using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using PdfiumViewer;
-using iTextPdfDocument = iText.Kernel.Pdf.PdfDocument;
-using PdfiumPdfDocument = PdfiumViewer.PdfDocument;
+using System.Text;
+using System.Xml.Linq;
 
 namespace SkiaMapper.Adapters {
     public class PdfDocumentSourceAdapter : ISourceDocumentPlugin {
-        private const double RowTolerance = 12.0;
-        private const int MinTableRowColumns = 3;
-
         public string FormatName => "PDF Document Adapter";
         public string FileFilter => "PDF Documents (*.pdf)|*.pdf|All Files (*.*)|*.*";
 
@@ -25,165 +20,259 @@ namespace SkiaMapper.Adapters {
             return Path.GetExtension(filePath).Equals(".pdf", StringComparison.OrdinalIgnoreCase);
         }
 
-        public SchemaNode ParseSchema(string filePath) {
-            var rootNode = new SchemaNode {
-                Name = Path.GetFileName(filePath),
-                IsExpanded = true,
-                Children = new List<SchemaNode>()
-            };
+        public SchemaNode? ParseSchema(string filePath) {
+            // Returning null keeps SourceSchemaControl in PDF canvas mode so the user
+            // can mark rectangular input regions directly on the rendered PDF pages.
+            return null;
+        }
 
-            if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath)) {
-                rootNode.Children.Add(new SchemaNode {
-                    Name = "[PDF File Not Found]",
-                    IsExpanded = false
-                });
-                return rootNode;
+        /// <summary>
+        /// Extracts text falling inside a single marked rectangular region on a PDF page.
+        /// </summary>
+        public string ExtractTextFromRegion(string filePath, PdfMarkedRegion region) {
+            if (region == null || string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath)) {
+                return string.Empty;
+            }
+
+            var results = ExtractTextFromRegions(filePath, new[] { region });
+            return results.TryGetValue(region.Id, out string? text) ? text : string.Empty;
+        }
+
+        /// <summary>
+        /// Extracts text for all marked regions in a single pass per referenced PDF page.
+        /// </summary>
+        public Dictionary<Guid, string> ExtractTextFromRegions(string filePath, IEnumerable<PdfMarkedRegion> regions) {
+            var extracted = new Dictionary<Guid, string>();
+            if (regions == null || string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath)) {
+                return extracted;
+            }
+
+            var regionList = regions.Where(r => r != null).ToList();
+            if (regionList.Count == 0) {
+                return extracted;
             }
 
             using var pdfReader = new PdfReader(filePath);
-            using var pdfDoc = new iTextPdfDocument(pdfReader);
-
-            AddDocumentInfoNode(pdfDoc, rootNode);
-            AddAcroFormNode(pdfDoc, rootNode);
-            AddPagesContentNode(pdfDoc, rootNode);
-
-            if (rootNode.Children.Count == 0) {
-                rootNode.Children.Add(new SchemaNode {
-                    Name = "[No Content Found in PDF]",
-                    IsExpanded = false
-                });
-            }
-
-            return rootNode;
-        }
-
-        private static void AddDocumentInfoNode(iTextPdfDocument pdfDoc, SchemaNode rootNode) {
-            var info = pdfDoc.GetDocumentInfo();
-            var infoNode = new SchemaNode {
-                Name = "Document Info",
-                IsExpanded = false,
-                Children = new List<SchemaNode> {
-                    new() { Name = $"Pages: {pdfDoc.GetNumberOfPages()}" },
-                    new() { Name = $"Title: {info.GetTitle() ?? string.Empty}" },
-                    new() { Name = $"Author: {info.GetAuthor() ?? string.Empty}" },
-                    new() { Name = $"Subject: {info.GetSubject() ?? string.Empty}" }
-                }
-            };
-            rootNode.Children.Add(infoNode);
-        }
-
-        private static void AddAcroFormNode(iTextPdfDocument pdfDoc, SchemaNode rootNode) {
-            PdfAcroForm acroForm = PdfAcroForm.GetAcroForm(pdfDoc, false);
-            if (acroForm == null) return;
-
-            IDictionary<string, PdfFormField> fields = acroForm.GetAllFormFields();
-            if (fields == null || fields.Count == 0) return;
-
-            var formNode = new SchemaNode {
-                Name = "AcroForm Fields",
-                IsExpanded = true,
-                Children = new List<SchemaNode>()
-            };
-
-            foreach (var kvp in fields) {
-                string val = kvp.Value.GetValueAsString() ?? string.Empty;
-                formNode.Children.Add(new SchemaNode {
-                    Name = string.IsNullOrEmpty(val) ? kvp.Key : $"{kvp.Key}: {val}",
-                    IsExpanded = false
-                });
-            }
-
-            rootNode.Children.Add(formNode);
-        }
-
-        private static void AddPagesContentNode(iTextPdfDocument pdfDoc, SchemaNode rootNode) {
+            using var pdfDoc = new PdfDocument(pdfReader);
             int totalPages = pdfDoc.GetNumberOfPages();
-            var contentNode = new SchemaNode {
-                Name = "Document Content",
-                IsExpanded = true,
-                Children = new List<SchemaNode>()
-            };
 
-            for (int pageNum = 1; pageNum <= totalPages; pageNum++) {
+            foreach (var pageGroup in regionList.GroupBy(r => r.PageNumber)) {
+                int pageNum = pageGroup.Key;
+                if (pageNum < 1 || pageNum > totalPages) {
+                    foreach (var region in pageGroup) {
+                        extracted[region.Id] = string.Empty;
+                    }
+                    continue;
+                }
+
                 var page = pdfDoc.GetPage(pageNum);
-                var pageSize = page.GetPageSize();
-                var listener = new PdfSourcePlugin.CustomTextListener();
-                var processor = new PdfCanvasProcessor(listener);
+                var cropBox = page.GetCropBox();
+                int rotation = ((page.GetRotation() % 360) + 360) % 360;
+
+                var collector = new VisualCharacterCollector(cropBox, rotation);
+                var processor = new PdfCanvasProcessor(collector);
                 processor.ProcessPageContent(page);
 
-                var pageNode = new SchemaNode {
-                    Name = $"Page {pageNum}",
-                    IsExpanded = true,
-                    Children = new List<SchemaNode> {
-                        new() { Name = $"@Width: {pageSize.GetWidth():0.##}" },
-                        new() { Name = $"@Height: {pageSize.GetHeight():0.##}" }
+                foreach (var region in pageGroup) {
+                    extracted[region.Id] = ExtractTextInsideNormalizedRect(collector.Characters, region);
+                }
+            }
+
+            return extracted;
+        }
+
+        /// <summary>
+        /// Produces the source XML payload consumed by XSLT transformations for PDF inputs,
+        /// embedding extracted values for every marked rectangular region under MarkedFields.
+        /// </summary>
+        public string BuildMarkedFieldsXml(
+            string filePath,
+            IEnumerable<PdfMarkedRegion> regions,
+            bool includeDocumentContent = true) {
+            var regionList = regions?.Where(r => r != null).ToList() ?? new List<PdfMarkedRegion>();
+            var extractedValues = ExtractTextFromRegions(filePath, regionList);
+
+            var rootElement = new XElement("PdfDocument");
+            var markedFieldsElement = new XElement("MarkedFields");
+
+            foreach (var region in regionList) {
+                string value = extractedValues.TryGetValue(region.Id, out string? liveText)
+                    ? liveText
+                    : (region.ExtractedText ?? string.Empty);
+
+                markedFieldsElement.Add(new XElement("Field",
+                    new XAttribute("Id", region.Id.ToString()),
+                    new XAttribute("Name", region.Name ?? string.Empty),
+                    new XAttribute("Page", region.PageNumber),
+                    value));
+            }
+
+            rootElement.Add(markedFieldsElement);
+
+            if (includeDocumentContent && !string.IsNullOrWhiteSpace(filePath) && File.Exists(filePath)) {
+                try {
+                    string fullXml = PdfSourcePlugin.GetPdfContentAsXmlString(filePath);
+                    var parsedFull = XDocument.Parse(fullXml);
+                    var docContent = parsedFull.Root?.Element("DocumentContent");
+                    if (docContent != null) {
+                        rootElement.Add(new XElement(docContent));
                     }
+                } catch {
+                    // Keep MarkedFields usable even if heuristic DocumentContent extraction fails
+                }
+            }
+
+            var xDoc = new XDocument(new XDeclaration("1.0", "utf-8", "yes"), rootElement);
+            return xDoc.ToString();
+        }
+
+        private static string ExtractTextInsideNormalizedRect(List<VisualChar> chars, PdfMarkedRegion region) {
+            if (chars.Count == 0) return string.Empty;
+
+            float left = region.NormalizedX;
+            float right = region.NormalizedX + region.NormalizedWidth;
+            float top = region.NormalizedY;
+            float bottom = region.NormalizedY + region.NormalizedHeight;
+
+            var matched = chars
+                .Where(c => c.VisualX >= left && c.VisualX <= right &&
+                            c.VisualY >= top && c.VisualY <= bottom)
+                .ToList();
+
+            if (matched.Count == 0) return string.Empty;
+
+            // Sort top-to-bottom first so we can cluster characters into visual lines
+            matched.Sort((a, b) => a.VisualY.CompareTo(b.VisualY));
+
+            var lines = new List<List<VisualChar>>();
+            foreach (var ch in matched) {
+                if (lines.Count == 0) {
+                    lines.Add(new List<VisualChar> { ch });
+                    continue;
+                }
+
+                var currentLine = lines[^1];
+                float lineAvgY = currentLine.Average(c => c.VisualY);
+                float lineTol = Math.Max(0.006f, currentLine.Average(c => c.NormalizedHeight) * 0.65f);
+
+                if (Math.Abs(ch.VisualY - lineAvgY) <= lineTol) {
+                    currentLine.Add(ch);
+                } else {
+                    lines.Add(new List<VisualChar> { ch });
+                }
+            }
+
+            var sb = new StringBuilder();
+            for (int lineIdx = 0; lineIdx < lines.Count; lineIdx++) {
+                var line = lines[lineIdx];
+                line.Sort((a, b) => a.VisualX.CompareTo(b.VisualX));
+
+                if (lineIdx > 0) {
+                    sb.AppendLine();
+                }
+
+                VisualChar? prev = null;
+                foreach (var ch in line) {
+                    if (prev != null && ch.Text != " " && prev.Text != " ") {
+                        float gap = ch.VisualLeft - prev.VisualRight;
+                        float spaceThreshold = Math.Max(prev.NormalizedSpaceWidth * 0.4f, 0.0035f);
+                        if (gap > spaceThreshold) {
+                            sb.Append(' ');
+                        }
+                    }
+                    sb.Append(ch.Text);
+                    prev = ch;
+                }
+            }
+
+            return sb.ToString().Trim();
+        }
+
+        private sealed class VisualChar {
+            public string Text { get; init; } = string.Empty;
+            public float VisualX { get; init; }
+            public float VisualY { get; init; }
+            public float VisualLeft { get; init; }
+            public float VisualRight { get; init; }
+            public float NormalizedHeight { get; init; }
+            public float NormalizedSpaceWidth { get; init; }
+        }
+
+        private sealed class VisualCharacterCollector : ITextExtractionStrategy {
+            private readonly iText.Kernel.Geom.Rectangle _cropBox;
+            private readonly int _rotation;
+
+            public List<VisualChar> Characters { get; } = new();
+
+            public VisualCharacterCollector(iText.Kernel.Geom.Rectangle cropBox, int rotation) {
+                _cropBox = cropBox;
+                _rotation = rotation;
+            }
+
+            public ICollection<EventType> GetSupportedEvents() {
+                return new[] { EventType.RENDER_TEXT };
+            }
+
+            public void EventOccurred(IEventData data, EventType type) {
+                if (type != EventType.RENDER_TEXT || data is not TextRenderInfo renderInfo) return;
+
+                var charInfos = renderInfo.GetCharacterRenderInfos();
+                if (charInfos != null && charInfos.Count > 0) {
+                    foreach (var charInfo in charInfos) {
+                        AddRenderInfo(charInfo);
+                    }
+                } else {
+                    AddRenderInfo(renderInfo);
+                }
+            }
+
+            private void AddRenderInfo(TextRenderInfo info) {
+                string text = info.GetText();
+                if (string.IsNullOrEmpty(text)) return;
+
+                var descent = info.GetDescentLine().GetBoundingRectangle();
+                var ascent = info.GetAscentLine().GetBoundingRectangle();
+
+                float minX = Math.Min(descent.GetLeft(), ascent.GetLeft());
+                float maxX = Math.Max(descent.GetRight(), ascent.GetRight());
+                float minY = Math.Min(descent.GetBottom(), ascent.GetBottom());
+                float maxY = Math.Max(descent.GetTop(), ascent.GetTop());
+
+                float cropW = Math.Max(1f, _cropBox.GetWidth());
+                float cropH = Math.Max(1f, _cropBox.GetHeight());
+
+                (float vx1, float vy1) = MapToVisual((minX - _cropBox.GetLeft()) / cropW, (minY - _cropBox.GetBottom()) / cropH);
+                (float vx2, float vy2) = MapToVisual((maxX - _cropBox.GetLeft()) / cropW, (maxY - _cropBox.GetBottom()) / cropH);
+
+                float vLeft = Math.Min(vx1, vx2);
+                float vRight = Math.Max(vx1, vx2);
+                float vTop = Math.Min(vy1, vy2);
+                float vBottom = Math.Max(vy1, vy2);
+
+                float spaceAxisSpan = (_rotation == 90 || _rotation == 270) ? cropH : cropW;
+                float normSpaceW = Math.Abs(info.GetSingleSpaceWidth()) / spaceAxisSpan;
+
+                Characters.Add(new VisualChar {
+                    Text = text,
+                    VisualX = (vLeft + vRight) * 0.5f,
+                    VisualY = (vTop + vBottom) * 0.5f,
+                    VisualLeft = vLeft,
+                    VisualRight = vRight,
+                    NormalizedHeight = vBottom - vTop,
+                    NormalizedSpaceWidth = normSpaceW
+                });
+            }
+
+            private (float vx, float vy) MapToVisual(float u, float v) {
+                return _rotation switch {
+                    90 => (v, u),
+                    180 => (1f - u, v),
+                    270 => (1f - v, 1f - u),
+                    _ => (u, 1f - v)
                 };
-
-                var rowGroups = listener.Chunks
-                    .Where(c => !string.IsNullOrWhiteSpace(c.Text))
-                    .GroupBy(c => Math.Round(c.Y / RowTolerance) * RowTolerance)
-                    .OrderByDescending(g => g.Key);
-
-                int seq = 1;
-                foreach (var group in rowGroups) {
-                    if (group.Count() >= MinTableRowColumns) {
-                        var loopNode = new SchemaNode {
-                            Name = $"Loop [PO1] (Seq: {seq++})",
-                            IsExpanded = false,
-                            Children = new List<SchemaNode>()
-                        };
-
-                        foreach (var chunk in group.OrderBy(c => c.X)) {
-                            loopNode.Children.Add(CreateBlockNode(chunk));
-                        }
-
-                        pageNode.Children.Add(loopNode);
-                    } else {
-                        foreach (var chunk in group.OrderBy(c => c.X)) {
-                            pageNode.Children.Add(CreateBlockNode(chunk));
-                        }
-                    }
-                }
-
-                contentNode.Children.Add(pageNode);
             }
 
-            if (contentNode.Children.Count > 0) {
-                rootNode.Children.Add(contentNode);
-            }
-        }
-
-        private static SchemaNode CreateBlockNode(PdfSourcePlugin.PdfTextBlock chunk) {
-            return new SchemaNode {
-                Name = "Block",
-                IsExpanded = false,
-                Children = new List<SchemaNode> {
-                    new() { Name = $"@Text: {chunk.Text.Trim()}" },
-                    new() { Name = $"@X: {chunk.X}" },
-                    new() { Name = $"@Y: {chunk.Y}" }
-                }
-            };
-        }
-
-        public static SKBitmap? RenderPdfPageToSKBitmap(string pdfPath, int pageIndex = 0, int dpi = 120) {
-            if (string.IsNullOrWhiteSpace(pdfPath) || !File.Exists(pdfPath)) return null;
-
-            //using var doc = PdfDocument.Load(pdfPath);
-            using var doc = PdfiumViewer.PdfDocument.Load(pdfPath);
-            if (pageIndex < 0 || pageIndex >= doc.PageCount) return null;
-
-            var size = doc.PageSizes[pageIndex];
-            float scale = dpi / 72f;
-            int width = Math.Max(1, (int)(size.Width * scale));
-            int height = Math.Max(1, (int)(size.Height * scale));
-
-            using var image = doc.Render(pageIndex, width, height, dpi, dpi, PdfRenderFlags.Annotations);
-            using var ms = new MemoryStream();
-            image.Save(ms, System.Drawing.Imaging.ImageFormat.Png);
-            ms.Position = 0;
-
-            return SKBitmap.Decode(ms);
+            public string GetResultantText() => string.Concat(Characters.Select(c => c.Text));
         }
     }
 }

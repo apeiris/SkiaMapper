@@ -1,5 +1,4 @@
 ﻿using OopFactory.X12.Parsing;
-using OopFactory.X12.Parsing.Model;
 using PdfiumViewer;
 using SkiaMapper.Adapters;
 using SkiaMapper.Forms;
@@ -9,9 +8,10 @@ using SkiaSharp.Views.Desktop;
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Drawing;
+using System.Drawing.Imaging;
 using System.IO;
 using System.Linq;
-using System.Security.Policy;
 using System.Windows.Forms;
 
 namespace SkiaMapper.Controls {
@@ -21,8 +21,12 @@ namespace SkiaMapper.Controls {
         public event EventHandler<string>? LogMessageRequested;
         public event EventHandler? SourceSchemaReloaded;
 
-        // Event raised when the user starts dragging a connection wire from a source tree node
+        // Event raised when the user starts dragging a connection wire from a source tree node or PDF marked region
         public event EventHandler<(string NodePath, SKPoint ScreenPoint)>? NodeDragStarted;
+
+        public event EventHandler<PdfMarkedRegion>? MarkedRegionAdded;
+        public event EventHandler<PdfMarkedRegion>? MarkedRegionRemoved;
+        public event EventHandler? MarkedRegionsChanged;
         #endregion
 
         #region Fields & Properties
@@ -53,25 +57,49 @@ namespace SkiaMapper.Controls {
         private float scrollbarDragStartY = 0f;
         private float scrollbarDragStartScrollY = 0f;
 
-        // PDFium Preview State
+        // PDFium Preview & Marked Region State
         private SKBitmap? _pdfPreviewBitmap;
         private int _pdfPreviewPageIndex = 0;
+        private int _pdfPageCount = 0;
         private const float PdfPreviewPaneHeight = 230f;
+        private const float PdfFooterHeight = 28f;
+        private SKRect _pdfRenderedPageRect;
+        private SKRect _pdfPrevPageRect;
+        private SKRect _pdfNextPageRect;
 
-        private bool HasActivePdfPreview =>
+        private readonly List<PdfMarkedRegion> _markedRegions = new();
+        public IReadOnlyList<PdfMarkedRegion> MarkedRegions => _markedRegions;
+
+        private readonly HashSet<string> _connectedNodePaths = new(StringComparer.OrdinalIgnoreCase);
+        private string? _draggingNodePath;
+        private Guid? _selectedRegionId;
+        private Guid? _contextRegionId;
+        private bool _isDrawingRegion = false;
+        private SKPoint _regionDrawStart;
+        private SKPoint _regionDrawCurrent;
+        private ContextMenuStrip? _regionContextMenu;
+
+        private bool IsPdfSourceFile =>
             !string.IsNullOrWhiteSpace(_sourcePath) &&
             _sourcePath.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase) &&
-            File.Exists(_sourcePath) &&
+            File.Exists(_sourcePath);
+
+        private bool IsPdfOnlyMode =>
+            IsPdfSourceFile &&
+            _sourceRoot == null &&
+            _pdfPreviewBitmap != null;
+
+        private bool HasActivePdfPreview =>
+            IsPdfSourceFile &&
+            _sourceRoot != null &&
             _pdfPreviewBitmap != null;
 
         // Caching rendered node vertical coordinates
         private readonly Dictionary<string, float> _sourceNodeYCache = [];
 
         // Plugin architecture registry fields
-        private readonly List<ISourceDocumentPlugin> _plugins = new() {
-            new XmlSourcePlugin(),
-            new PdfDocumentSourceAdapter()
-        };
+        private readonly PdfDocumentSourceAdapter _pdfAdapter = new();
+        private readonly List<ISourceDocumentPlugin> _plugins;
         private ISourceDocumentPlugin? _activePlugin;
 
         // Hit-test rectangles
@@ -83,15 +111,23 @@ namespace SkiaMapper.Controls {
         // Fonts & Paints
         private readonly SKFont _headerButtonFont = new(SKTypeface.FromFamilyName("Segoe UI", SKFontStyleWeight.Bold, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright), 12f);
         private readonly SKFont _headerTitleFont = new(SKTypeface.FromFamilyName("Segoe UI", SKFontStyleWeight.Bold, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright), 11f);
+        private readonly SKFont _regionLabelFont = new(SKTypeface.FromFamilyName("Segoe UI", SKFontStyleWeight.Bold, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright), 10.5f);
+        private readonly SKFont _footerFont = new(SKTypeface.FromFamilyName("Segoe UI", SKFontStyleWeight.Normal, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright), 10.5f);
         private SKTypeface? iconTypeface;
         #endregion
 
         public SourceSchemaControl() {
+            _plugins = new List<ISourceDocumentPlugin> {
+                new XmlSourcePlugin(),
+                _pdfAdapter
+            };
+
             this.DoubleBuffered = true;
             this.Dock = DockStyle.Fill;
             this.SetStyle(ControlStyles.Selectable, true);
 
             this.MouseWheel += SourceSchemaControl_MouseWheel;
+            InitializeRegionContextMenu();
 
             // Load icon typeface if available
             try {
@@ -106,44 +142,95 @@ namespace SkiaMapper.Controls {
             }
         }
 
+        private void InitializeRegionContextMenu() {
+            _regionContextMenu = new ContextMenuStrip();
+
+            var renameItem = new ToolStripMenuItem("Rename Input Field...");
+            renameItem.Click += (s, e) => RenameContextRegion();
+            _regionContextMenu.Items.Add(renameItem);
+
+            var copyTextItem = new ToolStripMenuItem("Copy Extracted Text");
+            copyTextItem.Click += (s, e) => {
+                var region = _markedRegions.FirstOrDefault(r => r.Id == _contextRegionId);
+                if (region != null && !string.IsNullOrEmpty(region.ExtractedText)) {
+                    try {
+                        Clipboard.SetText(region.ExtractedText);
+                    } catch { }
+                }
+            };
+            _regionContextMenu.Items.Add(copyTextItem);
+
+            _regionContextMenu.Items.Add(new ToolStripSeparator());
+
+            var deleteItem = new ToolStripMenuItem("Delete Marked Area");
+            deleteItem.Click += (s, e) => {
+                if (_contextRegionId.HasValue) {
+                    RemoveMarkedRegion(_contextRegionId.Value);
+                }
+            };
+            _regionContextMenu.Items.Add(deleteItem);
+        }
+
         protected override void Dispose(bool disposing) {
             if (disposing) {
                 _pdfPreviewBitmap?.Dispose();
                 _pdfPreviewBitmap = null;
+                _regionContextMenu?.Dispose();
+                _regionContextMenu = null;
             }
             base.Dispose(disposing);
-        }
-
-        private float GetTreeViewableHeight(float totalHeight) {
-            float reservedPreviewHeight = HasActivePdfPreview ? PdfPreviewPaneHeight : 0f;
-            return Math.Max(0f, totalHeight - HeaderHeight - reservedPreviewHeight);
         }
 
         public void DisplayPdfPreview(string filePath, int pageIndex = 0) {
             _pdfPreviewBitmap?.Dispose();
             _pdfPreviewBitmap = null;
-            _pdfPreviewPageIndex = Math.Max(0, pageIndex);
+            _pdfRenderedPageRect = SKRect.Empty;
+            _pdfPageCount = 0;
 
             if (!string.IsNullOrWhiteSpace(filePath) &&
                 filePath.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase) &&
                 File.Exists(filePath)) {
                 try {
                     using var pdfiumDoc = PdfiumViewer.PdfDocument.Load(filePath);
-                    if (_pdfPreviewPageIndex < pdfiumDoc.PageCount) {
+                    _pdfPageCount = pdfiumDoc.PageCount;
+                    if (_pdfPageCount > 0) {
+                        _pdfPreviewPageIndex = Math.Clamp(pageIndex, 0, _pdfPageCount - 1);
                         var pageSize = pdfiumDoc.PageSizes[_pdfPreviewPageIndex];
-                        const float dpi = 110f;
+                        const float dpi = 150f;
                         float scale = dpi / 72f;
                         int width = Math.Max(1, (int)(pageSize.Width * scale));
                         int height = Math.Max(1, (int)(pageSize.Height * scale));
 
                         using var renderedImage = pdfiumDoc.Render(_pdfPreviewPageIndex, width, height, dpi, dpi, PdfRenderFlags.Annotations);
                         using var ms = new MemoryStream();
-                        renderedImage.Save(ms, System.Drawing.Imaging.ImageFormat.Png);
+                        renderedImage.Save(ms, ImageFormat.Png);
                         ms.Position = 0;
                         _pdfPreviewBitmap = SKBitmap.Decode(ms);
+                    } else {
+                        _pdfPreviewPageIndex = 0;
                     }
                 } catch (Exception ex) {
                     ErrorHelper.HandleException(ex, "Failed to render PDF preview");
+                }
+            } else {
+                _pdfPreviewPageIndex = 0;
+            }
+
+            Invalidate();
+            this.Parent?.Invalidate();
+        }
+
+        public void SetMarkedRegions(IEnumerable<PdfMarkedRegion>? regions) {
+            _markedRegions.Clear();
+            _selectedRegionId = null;
+
+            if (regions != null) {
+                foreach (var r in regions) {
+                    if (r == null) continue;
+                    if (string.IsNullOrWhiteSpace(r.ExtractedText) && IsPdfSourceFile) {
+                        r.ExtractedText = _pdfAdapter.ExtractTextFromRegion(_sourcePath, r);
+                    }
+                    _markedRegions.Add(r);
                 }
             }
 
@@ -151,15 +238,155 @@ namespace SkiaMapper.Controls {
             this.Parent?.Invalidate();
         }
 
+        public void ClearMarkedRegions() {
+            if (_markedRegions.Count == 0) return;
+            var removed = _markedRegions.ToList();
+            _markedRegions.Clear();
+            _selectedRegionId = null;
+            foreach (var region in removed) {
+                MarkedRegionRemoved?.Invoke(this, region);
+            }
+            MarkedRegionsChanged?.Invoke(this, EventArgs.Empty);
+            Invalidate();
+            this.Parent?.Invalidate();
+        }
+
+        public void SetConnectedNodePaths(IEnumerable<string>? connectedPaths) {
+            _connectedNodePaths.Clear();
+            if (connectedPaths != null) {
+                foreach (string path in connectedPaths) {
+                    if (!string.IsNullOrWhiteSpace(path)) {
+                        _connectedNodePaths.Add(path);
+                    }
+                }
+            }
+            Invalidate();
+        }
+
+        public void SetDraggingNodePath(string? nodePath) {
+            if (!string.Equals(_draggingNodePath, nodePath, StringComparison.Ordinal)) {
+                _draggingNodePath = nodePath;
+                Invalidate();
+            }
+        }
+
+        public string BuildPdfSourceXml() {
+            return _pdfAdapter.BuildMarkedFieldsXml(_sourcePath, _markedRegions);
+        }
+
+        private float GetTreeViewableHeight(float totalHeight) {
+            if (IsPdfOnlyMode) return 0f;
+            float reservedPreviewHeight = HasActivePdfPreview ? PdfPreviewPaneHeight : 0f;
+            return Math.Max(0f, totalHeight - HeaderHeight - reservedPreviewHeight);
+        }
+
         public float? GetNodeVisualY(string nodePath) {
             if (string.IsNullOrEmpty(nodePath)) return null;
+
+            if (PdfMarkedRegion.TryParseRegionId(nodePath, out Guid regionId)) {
+                return GetRegionWorkspaceY(regionId);
+            }
+
+            if (IsPdfOnlyMode) return null;
             if (_sourceNodeYCache.TryGetValue(nodePath, out float contentY)) {
                 return HeaderHeight + 8f + sourceVirtualScrollY + contentY;
             }
             return null;
         }
 
+        public float? GetNodeWorkspaceY(string nodePath) {
+            if (string.IsNullOrEmpty(nodePath)) return null;
+
+            if (PdfMarkedRegion.TryParseRegionId(nodePath, out Guid regionId)) {
+                return GetRegionWorkspaceY(regionId);
+            }
+
+            if (IsPdfOnlyMode) return null;
+
+            if (_sourceNodeYCache.TryGetValue(nodePath, out float contentY)) {
+                return HeaderHeight + 8f + sourceVirtualScrollY + contentY;
+            }
+            return null;
+        }
+
+        private SKRect ComputePdfRenderedPageRect(int width, int height) {
+            if (_pdfPreviewBitmap == null) return SKRect.Empty;
+
+            float paneTop = IsPdfOnlyMode
+                ? HeaderHeight
+                : Math.Max(HeaderHeight, height - PdfPreviewPaneHeight);
+            float footerHeight = IsPdfOnlyMode ? PdfFooterHeight : 0f;
+            float paneBottom = Math.Max(paneTop, height - footerHeight);
+            float paneHeight = Math.Max(0f, paneBottom - paneTop);
+            if (paneHeight <= 0f) return SKRect.Empty;
+
+            float pad = 8f;
+            float availW = Math.Max(1f, width - (pad * 2f));
+            float availH = Math.Max(1f, paneHeight - (pad * 2f));
+            float ratio = Math.Min(availW / _pdfPreviewBitmap.Width, availH / _pdfPreviewBitmap.Height);
+
+            float drawW = _pdfPreviewBitmap.Width * ratio;
+            float drawH = _pdfPreviewBitmap.Height * ratio;
+            float drawX = (width - drawW) / 2f;
+            float drawY = paneTop + ((paneHeight - drawH) / 2f);
+
+            return new SKRect(drawX, drawY, drawX + drawW, drawY + drawH);
+        }
+
+        private float? GetRegionWorkspaceY(Guid regionId) {
+            var region = _markedRegions.FirstOrDefault(r => r.Id == regionId);
+            if (region == null) return null;
+
+            if (region.PageNumber == _pdfPreviewPageIndex + 1) {
+                SKRect pageRect = ComputePdfRenderedPageRect(Width, Height);
+                if (!pageRect.IsEmpty) {
+                    return pageRect.Top + ((region.NormalizedY + (region.NormalizedHeight * 0.5f)) * pageRect.Height);
+                }
+            }
+
+            // Anchor wires from other pages cleanly near the top-right edge of the PDF pane
+            return HeaderHeight + 16f;
+        }
+
+        private SKRect GetRegionScreenRect(PdfMarkedRegion region) {
+            SKRect pageRect = !_pdfRenderedPageRect.IsEmpty
+                ? _pdfRenderedPageRect
+                : ComputePdfRenderedPageRect(Width, Height);
+            if (pageRect.IsEmpty) return SKRect.Empty;
+
+            float left = pageRect.Left + (region.NormalizedX * pageRect.Width);
+            float top = pageRect.Top + (region.NormalizedY * pageRect.Height);
+            float right = left + (region.NormalizedWidth * pageRect.Width);
+            float bottom = top + (region.NormalizedHeight * pageRect.Height);
+            return new SKRect(left, top, right, bottom);
+        }
+
+        private PdfMarkedRegion? HitTestMarkedRegion(float x, float y) {
+            int currentPageNum = _pdfPreviewPageIndex + 1;
+            for (int i = _markedRegions.Count - 1; i >= 0; i--) {
+                var region = _markedRegions[i];
+                if (region.PageNumber != currentPageNum) continue;
+
+                SKRect rect = GetRegionScreenRect(region);
+                // Allow clicking anywhere inside the box or its protruding right-edge port circle
+                SKRect expandedHit = new SKRect(rect.Left - 2f, rect.Top - 2f, rect.Right + 10f, rect.Bottom + 2f);
+                if (expandedHit.Contains(x, y)) {
+                    return region;
+                }
+            }
+            return null;
+        }
+
+        private SKPoint ClampToPdfPage(SKPoint pt) {
+            if (_pdfRenderedPageRect.IsEmpty) return pt;
+            float cx = Math.Clamp(pt.X, _pdfRenderedPageRect.Left, _pdfRenderedPageRect.Right);
+            float cy = Math.Clamp(pt.Y, _pdfRenderedPageRect.Top, _pdfRenderedPageRect.Bottom);
+            return new SKPoint(cx, cy);
+        }
+
         private void SourceSchemaControl_MouseWheel(object? sender, MouseEventArgs e) {
+            if (IsPdfOnlyMode) return;
+
             float viewableHeight = GetTreeViewableHeight(Height);
             if (maxSourceContentHeight <= viewableHeight) {
                 sourceVirtualScrollY = 0f;
@@ -239,9 +466,15 @@ namespace SkiaMapper.Controls {
             canvas.Save();
             canvas.ClipRect(labelClipRect);
             using (var headerTextPaint = new SKPaint { Color = new SKColor(50, 65, 85), IsAntialias = true }) {
-                canvas.DrawText(sourceLabelText, 12f, 21f, _headerTitleFont, headerTextPaint);
+                canvas.DrawText(sourceLabelText, 12f, 21f, SKTextAlign.Left, _headerTitleFont, headerTextPaint);
             }
             canvas.Restore();
+
+            if (IsPdfOnlyMode) {
+                maxSourceContentHeight = 0f;
+                DrawPdfPreview(canvas, w, h);
+                return;
+            }
 
             float reservedPreviewHeight = HasActivePdfPreview ? PdfPreviewPaneHeight : 0f;
             float treeBottom = h - reservedPreviewHeight;
@@ -254,6 +487,8 @@ namespace SkiaMapper.Controls {
             float currentY = 0f;
             if (_sourceRoot != null) {
                 maxSourceContentHeight = RenderTreeElement(canvas, _sourceRoot, 15f, ref currentY, 0, "");
+            } else {
+                maxSourceContentHeight = 0f;
             }
             canvas.Restore();
 
@@ -278,34 +513,191 @@ namespace SkiaMapper.Controls {
                 canvas.DrawRoundRect(new SKRect(trackLeft, thumbTop, trackLeft + scrollbarWidth, thumbTop + thumbHeight), 2.5f, 2.5f, thumbPaint);
             }
 
-            // 5. Render PDFium Page Preview Pane when a PDF is loaded
-            DrawPdfPreview(canvas, w, h);
+            // 5. Render PDFium Page Preview Pane when _sourceRoot is present alongside a PDF
+            if (HasActivePdfPreview) {
+                DrawPdfPreview(canvas, w, h);
+            }
         }
 
         private void DrawPdfPreview(SKCanvas canvas, int width, int height) {
-            if (!HasActivePdfPreview || _pdfPreviewBitmap == null) return;
+            if (_pdfPreviewBitmap == null) return;
 
-            float paneTop = Math.Max(HeaderHeight, height - PdfPreviewPaneHeight);
-            float paneHeight = height - paneTop;
-            var paneRect = new SKRect(0, paneTop, width, height);
+            float paneTop = IsPdfOnlyMode
+                ? HeaderHeight
+                : Math.Max(HeaderHeight, height - PdfPreviewPaneHeight);
+            float footerHeight = IsPdfOnlyMode ? PdfFooterHeight : 0f;
+            float paneBottom = Math.Max(paneTop, height - footerHeight);
+            float paneHeight = Math.Max(0f, paneBottom - paneTop);
+            if (paneHeight <= 0f) return;
+
+            var paneRect = new SKRect(0, paneTop, width, paneBottom);
 
             using var bgPaint = new SKPaint { Color = new SKColor(236, 240, 246), Style = SKPaintStyle.Fill };
-            using var borderPaint = new SKPaint { Color = new SKColor(170, 180, 195), Style = SKPaintStyle.Stroke, StrokeWidth = 1f };
-
             canvas.DrawRect(paneRect, bgPaint);
-            canvas.DrawLine(0, paneTop, width, paneTop, borderPaint);
 
-            float pad = 8f;
-            float availW = Math.Max(1f, width - (pad * 2f));
-            float availH = Math.Max(1f, paneHeight - (pad * 2f));
-            float ratio = Math.Min(availW / _pdfPreviewBitmap.Width, availH / _pdfPreviewBitmap.Height);
+            if (!IsPdfOnlyMode) {
+                using var borderPaint = new SKPaint { Color = new SKColor(170, 180, 195), Style = SKPaintStyle.Stroke, StrokeWidth = 1f };
+                canvas.DrawLine(0, paneTop, width, paneTop, borderPaint);
+            }
 
-            float drawW = _pdfPreviewBitmap.Width * ratio;
-            float drawH = _pdfPreviewBitmap.Height * ratio;
-            float drawX = (width - drawW) / 2f;
-            float drawY = paneTop + ((paneHeight - drawH) / 2f);
+            _pdfRenderedPageRect = ComputePdfRenderedPageRect(width, height);
+            if (_pdfRenderedPageRect.IsEmpty) return;
 
-            canvas.DrawBitmap(_pdfPreviewBitmap, new SKRect(drawX, drawY, drawX + drawW, drawY + drawH));
+            // Page drop shadow + crisp border
+            using (var shadowPaint = new SKPaint { Color = new SKColor(0, 0, 0, 28), Style = SKPaintStyle.Fill }) {
+                canvas.DrawRect(new SKRect(_pdfRenderedPageRect.Left + 2f, _pdfRenderedPageRect.Top + 2f, _pdfRenderedPageRect.Right + 2f, _pdfRenderedPageRect.Bottom + 2f), shadowPaint);
+            }
+            canvas.DrawBitmap(_pdfPreviewBitmap, _pdfRenderedPageRect);
+            using (var pageBorderPaint = new SKPaint { Color = new SKColor(180, 190, 205), Style = SKPaintStyle.Stroke, StrokeWidth = 1f }) {
+                canvas.DrawRect(_pdfRenderedPageRect, pageBorderPaint);
+            }
+
+            if (IsPdfOnlyMode) {
+                DrawMarkedRegionsOverlay(canvas, width);
+                DrawPdfFooterBar(canvas, width, height);
+            }
+        }
+
+        private void DrawMarkedRegionsOverlay(SKCanvas canvas, int controlWidth) {
+            int currentPageNum = _pdfPreviewPageIndex + 1;
+
+            foreach (var region in _markedRegions) {
+                if (region.PageNumber != currentPageNum) continue;
+
+                SKRect rect = GetRegionScreenRect(region);
+                if (rect.Width <= 0 || rect.Height <= 0) continue;
+
+                string nodePath = region.ToNodePath();
+                bool isConnected = _connectedNodePaths.Contains(nodePath);
+                bool isDragging = string.Equals(_draggingNodePath, nodePath, StringComparison.OrdinalIgnoreCase);
+                bool isSelected = _selectedRegionId == region.Id;
+
+                SKColor fillColor = isConnected
+                    ? new SKColor(46, 204, 113, 45)
+                    : new SKColor(52, 152, 219, 45);
+                SKColor strokeColor = isDragging
+                    ? SKColors.Orange
+                    : isSelected
+                        ? new SKColor(230, 126, 34)
+                        : isConnected
+                            ? new SKColor(39, 174, 96)
+                            : new SKColor(41, 128, 185);
+
+                using var fillPaint = new SKPaint { Color = fillColor, Style = SKPaintStyle.Fill, IsAntialias = true };
+                using var borderPaint = new SKPaint {
+                    Color = strokeColor,
+                    Style = SKPaintStyle.Stroke,
+                    StrokeWidth = (isSelected || isDragging) ? 2f : 1.5f,
+                    IsAntialias = true
+                };
+
+                canvas.DrawRect(rect, fillPaint);
+                canvas.DrawRect(rect, borderPaint);
+
+                // Label pill positioned just above the top-left of the marked rectangle (or inside top if clipped)
+                string labelText = string.IsNullOrWhiteSpace(region.Name) ? "Field" : region.Name;
+                float textWidth = _regionLabelFont.MeasureText(labelText);
+                float pillW = textWidth + 10f;
+                float pillH = 15f;
+                float pillTop = rect.Top - pillH - 1f;
+                if (pillTop < HeaderHeight + 2f) {
+                    pillTop = rect.Top + 1f;
+                }
+                SKRect pillRect = new SKRect(rect.Left, pillTop, rect.Left + pillW, pillTop + pillH);
+
+                using var pillBg = new SKPaint { Color = strokeColor, Style = SKPaintStyle.Fill, IsAntialias = true };
+                using var pillText = new SKPaint { Color = SKColors.White, IsAntialias = true };
+                canvas.DrawRoundRect(pillRect, 2.5f, 2.5f, pillBg);
+                canvas.DrawText(labelText, pillRect.Left + 5f, pillRect.Bottom - 3.5f, SKTextAlign.Left, _regionLabelFont, pillText);
+
+                // Connector stub from port to right panel boundary so wire continues seamlessly into SkiaMapperControl
+                float portX = rect.Right;
+                float portY = rect.MidY;
+                if (isConnected || isDragging) {
+                    using var stubPaint = new SKPaint {
+                        Color = isDragging ? SKColors.Orange : new SKColor(46, 204, 113),
+                        StrokeWidth = 2f,
+                        Style = SKPaintStyle.Stroke,
+                        IsAntialias = true
+                    };
+                    canvas.DrawLine(portX, portY, controlWidth, portY, stubPaint);
+                }
+
+                // Right-edge circular output port handle
+                using var portFill = new SKPaint { Color = SKColors.White, Style = SKPaintStyle.Fill, IsAntialias = true };
+                using var portStroke = new SKPaint { Color = strokeColor, Style = SKPaintStyle.Stroke, StrokeWidth = 1.8f, IsAntialias = true };
+                canvas.DrawCircle(portX, portY, 4.5f, portFill);
+                canvas.DrawCircle(portX, portY, 4.5f, portStroke);
+            }
+
+            // Live rectangular marquee while user is dragging to mark a new input area
+            if (_isDrawingRegion) {
+                float left = Math.Min(_regionDrawStart.X, _regionDrawCurrent.X);
+                float top = Math.Min(_regionDrawStart.Y, _regionDrawCurrent.Y);
+                float right = Math.Max(_regionDrawStart.X, _regionDrawCurrent.X);
+                float bottom = Math.Max(_regionDrawStart.Y, _regionDrawCurrent.Y);
+                var marquee = new SKRect(left, top, right, bottom);
+
+                using var marqueeFill = new SKPaint { Color = new SKColor(52, 152, 219, 55), Style = SKPaintStyle.Fill, IsAntialias = true };
+                using var marqueeStroke = new SKPaint {
+                    Color = new SKColor(41, 128, 185),
+                    Style = SKPaintStyle.Stroke,
+                    StrokeWidth = 1.5f,
+                    PathEffect = SKPathEffect.CreateDash(new[] { 4f, 3f }, 0),
+                    IsAntialias = true
+                };
+                canvas.DrawRect(marquee, marqueeFill);
+                canvas.DrawRect(marquee, marqueeStroke);
+            }
+        }
+
+        private void DrawPdfFooterBar(SKCanvas canvas, int width, int height) {
+            float top = height - PdfFooterHeight;
+            var footerRect = new SKRect(0, top, width, height);
+
+            using var bgPaint = new SKPaint { Color = new SKColor(230, 235, 242), Style = SKPaintStyle.Fill };
+            using var borderPaint = new SKPaint { Color = new SKColor(180, 190, 205), Style = SKPaintStyle.Stroke, StrokeWidth = 1f };
+            using var btnBg = new SKPaint { Color = new SKColor(210, 220, 235), Style = SKPaintStyle.Fill, IsAntialias = true };
+            using var btnBorder = new SKPaint { Color = new SKColor(160, 175, 195), Style = SKPaintStyle.Stroke, StrokeWidth = 1f, IsAntialias = true };
+            using var textPaint = new SKPaint { Color = new SKColor(45, 55, 75), IsAntialias = true };
+            using var mutedTextPaint = new SKPaint { Color = new SKColor(110, 120, 135), IsAntialias = true };
+
+            canvas.DrawRect(footerRect, bgPaint);
+            canvas.DrawLine(0, top, width, top, borderPaint);
+
+            float btnW = 22f;
+            float btnH = 18f;
+            float btnTop = top + ((PdfFooterHeight - btnH) / 2f);
+            _pdfPrevPageRect = new SKRect(6f, btnTop, 6f + btnW, btnTop + btnH);
+            _pdfNextPageRect = new SKRect(_pdfPrevPageRect.Right + 4f, btnTop, _pdfPrevPageRect.Right + 4f + btnW, btnTop + btnH);
+
+            canvas.DrawRoundRect(_pdfPrevPageRect, 3f, 3f, btnBg);
+            canvas.DrawRoundRect(_pdfPrevPageRect, 3f, 3f, btnBorder);
+            canvas.DrawText("<", _pdfPrevPageRect.MidX, _pdfPrevPageRect.MidY + 4f, SKTextAlign.Center, _footerFont,
+                _pdfPreviewPageIndex > 0 ? textPaint : mutedTextPaint);
+
+            canvas.DrawRoundRect(_pdfNextPageRect, 3f, 3f, btnBg);
+            canvas.DrawRoundRect(_pdfNextPageRect, 3f, 3f, btnBorder);
+            canvas.DrawText(">", _pdfNextPageRect.MidX, _pdfNextPageRect.MidY + 4f, SKTextAlign.Center, _footerFont,
+                _pdfPreviewPageIndex < _pdfPageCount - 1 ? textPaint : mutedTextPaint);
+
+            string pageText = _pdfPageCount > 0 ? $"Pg {_pdfPreviewPageIndex + 1}/{_pdfPageCount}" : "Pg 0/0";
+            canvas.DrawText(pageText, _pdfNextPageRect.Right + 6f, top + 18f, SKTextAlign.Left, _footerFont, textPaint);
+
+            float pageTextEnd = _pdfNextPageRect.Right + 6f + _footerFont.MeasureText(pageText) + 8f;
+            var selectedRegion = _selectedRegionId.HasValue
+                ? _markedRegions.FirstOrDefault(r => r.Id == _selectedRegionId.Value)
+                : null;
+
+            string statusText = selectedRegion != null
+                ? $"{selectedRegion.Name}: {(string.IsNullOrWhiteSpace(selectedRegion.ExtractedText) ? "(empty)" : selectedRegion.ExtractedText.Replace("\r", " ").Replace("\n", " "))}"
+                : "Drag PDF to mark field • Drag field to functoid";
+
+            SKRect statusClip = new SKRect(pageTextEnd, top, width - 6f, height);
+            canvas.Save();
+            canvas.ClipRect(statusClip);
+            canvas.DrawText(statusText, pageTextEnd, top + 18f, SKTextAlign.Left, _footerFont, selectedRegion != null ? textPaint : mutedTextPaint);
+            canvas.Restore();
         }
 
         private float RenderTreeElement(SKCanvas canvas, SchemaNode node, float currentX, ref float currentY, int currentDepth = 0, string parentPath = "") {
@@ -334,7 +726,7 @@ namespace SkiaMapper.Controls {
 
             string expandGlyph = node.Children.Count > 0 ? (node.IsExpanded ? "▼ " : "► ") : "  ";
             float textStartX = 4f + 6f + (currentDepth * indentSpacing);
-            canvas.DrawText($"{expandGlyph}{node.Name}", textStartX, screenRowTop + 16f, font, textPaint);
+            canvas.DrawText($"{expandGlyph}{node.Name}", textStartX, screenRowTop + 16f, SKTextAlign.Left, font, textPaint);
             canvas.Restore();
 
             currentY += nodeHeight + 4f;
@@ -349,7 +741,7 @@ namespace SkiaMapper.Controls {
 
         protected override void OnMouseDown(MouseEventArgs e) {
             base.OnMouseDown(e);
-            float viewableHeight = GetTreeViewableHeight(Height);
+            this.Focus();
 
             // 1. Header Button Actions
             if (e.Y <= HeaderHeight) {
@@ -367,6 +759,13 @@ namespace SkiaMapper.Controls {
                 }
                 return;
             }
+
+            if (IsPdfOnlyMode) {
+                HandlePdfCanvasMouseDown(e);
+                return;
+            }
+
+            float viewableHeight = GetTreeViewableHeight(Height);
 
             // Ignore tree clicks inside the PDF preview pane
             if (HasActivePdfPreview && e.Y >= Height - PdfPreviewPaneHeight) {
@@ -409,8 +808,77 @@ namespace SkiaMapper.Controls {
             }
         }
 
+        private void HandlePdfCanvasMouseDown(MouseEventArgs e) {
+            if (e.Y >= Height - PdfFooterHeight) {
+                if (e.Button == MouseButtons.Left) {
+                    if (_pdfPrevPageRect.Contains(e.X, e.Y) && _pdfPreviewPageIndex > 0) {
+                        DisplayPdfPreview(_sourcePath, _pdfPreviewPageIndex - 1);
+                    } else if (_pdfNextPageRect.Contains(e.X, e.Y) && _pdfPreviewPageIndex < _pdfPageCount - 1) {
+                        DisplayPdfPreview(_sourcePath, _pdfPreviewPageIndex + 1);
+                    }
+                }
+                return;
+            }
+
+            var hitRegion = HitTestMarkedRegion(e.X, e.Y);
+
+            if (e.Button == MouseButtons.Right) {
+                if (hitRegion != null) {
+                    _selectedRegionId = hitRegion.Id;
+                    _contextRegionId = hitRegion.Id;
+                    Invalidate();
+                    _regionContextMenu?.Show(this, e.Location);
+                }
+                return;
+            }
+
+            if (e.Button != MouseButtons.Left) return;
+
+            if (hitRegion != null) {
+                _selectedRegionId = hitRegion.Id;
+                string nodePath = hitRegion.ToNodePath();
+                _draggingNodePath = nodePath;
+                SKRect rect = GetRegionScreenRect(hitRegion);
+
+                NodeDragStarted?.Invoke(this, (nodePath, new SKPoint(Width, rect.MidY)));
+                if (this.Parent != null) this.Parent.Capture = true;
+                Invalidate();
+                return;
+            }
+
+            if (_pdfRenderedPageRect.Contains(e.X, e.Y)) {
+                _selectedRegionId = null;
+                _isDrawingRegion = true;
+                _regionDrawStart = ClampToPdfPage(new SKPoint(e.X, e.Y));
+                _regionDrawCurrent = _regionDrawStart;
+                Capture = true;
+                Invalidate();
+            }
+        }
+
         protected override void OnMouseMove(MouseEventArgs e) {
             base.OnMouseMove(e);
+
+            if (IsPdfOnlyMode) {
+                if (_isDrawingRegion) {
+                    _regionDrawCurrent = ClampToPdfPage(new SKPoint(e.X, e.Y));
+                    Cursor = Cursors.Cross;
+                    Invalidate();
+                    return;
+                }
+
+                if (HitTestMarkedRegion(e.X, e.Y) != null ||
+                    _pdfPrevPageRect.Contains(e.X, e.Y) ||
+                    _pdfNextPageRect.Contains(e.X, e.Y)) {
+                    Cursor = Cursors.Hand;
+                } else if (_pdfRenderedPageRect.Contains(e.X, e.Y)) {
+                    Cursor = Cursors.Cross;
+                } else {
+                    Cursor = Cursors.Default;
+                }
+                return;
+            }
+
             if (isDraggingSourceScrollbar) {
                 float viewableHeight = GetTreeViewableHeight(Height);
                 float trackHeight = viewableHeight - 8f;
@@ -427,10 +895,123 @@ namespace SkiaMapper.Controls {
 
         protected override void OnMouseUp(MouseEventArgs e) {
             base.OnMouseUp(e);
+
+            if (_isDrawingRegion) {
+                _isDrawingRegion = false;
+                Capture = false;
+                _regionDrawCurrent = ClampToPdfPage(new SKPoint(e.X, e.Y));
+
+                float left = Math.Min(_regionDrawStart.X, _regionDrawCurrent.X);
+                float top = Math.Min(_regionDrawStart.Y, _regionDrawCurrent.Y);
+                float width = Math.Abs(_regionDrawCurrent.X - _regionDrawStart.X);
+                float height = Math.Abs(_regionDrawCurrent.Y - _regionDrawStart.Y);
+
+                if (width >= 8f && height >= 8f && _pdfRenderedPageRect.Width > 0 && _pdfRenderedPageRect.Height > 0) {
+                    var region = new PdfMarkedRegion {
+                        Id = Guid.NewGuid(),
+                        Name = GenerateUniqueFieldName(),
+                        PageNumber = _pdfPreviewPageIndex + 1,
+                        NormalizedX = Math.Clamp((left - _pdfRenderedPageRect.Left) / _pdfRenderedPageRect.Width, 0f, 1f),
+                        NormalizedY = Math.Clamp((top - _pdfRenderedPageRect.Top) / _pdfRenderedPageRect.Height, 0f, 1f),
+                        NormalizedWidth = Math.Clamp(width / _pdfRenderedPageRect.Width, 0f, 1f),
+                        NormalizedHeight = Math.Clamp(height / _pdfRenderedPageRect.Height, 0f, 1f)
+                    };
+
+                    try {
+                        region.ExtractedText = _pdfAdapter.ExtractTextFromRegion(_sourcePath, region);
+                    } catch (Exception ex) {
+                        MainForm.LogSink?.Invoke($"PDF text extraction failed for {region.Name}: {ex.Message}", "WARN", nameof(OnMouseUp));
+                    }
+
+                    _markedRegions.Add(region);
+                    _selectedRegionId = region.Id;
+                    MarkedRegionAdded?.Invoke(this, region);
+                    MarkedRegionsChanged?.Invoke(this, EventArgs.Empty);
+
+                    MainForm.LogSink?.Invoke(
+                        $"Marked PDF input field '{region.Name}' (Pg {region.PageNumber}): \"{region.ExtractedText}\"",
+                        "INFO",
+                        nameof(OnMouseUp));
+                }
+
+                Invalidate();
+                return;
+            }
+
             if (isDraggingSourceScrollbar) {
                 isDraggingSourceScrollbar = false;
                 Capture = false;
             }
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e) {
+            base.OnKeyDown(e);
+            if (IsPdfOnlyMode && e.KeyCode == Keys.Delete && _selectedRegionId.HasValue) {
+                RemoveMarkedRegion(_selectedRegionId.Value);
+                e.Handled = true;
+            }
+        }
+
+        private string GenerateUniqueFieldName() {
+            int index = 1;
+            while (_markedRegions.Any(r => string.Equals(r.Name, $"Field_{index}", StringComparison.OrdinalIgnoreCase))) {
+                index++;
+            }
+            return $"Field_{index}";
+        }
+
+        private void RemoveMarkedRegion(Guid regionId) {
+            var region = _markedRegions.FirstOrDefault(r => r.Id == regionId);
+            if (region == null) return;
+
+            _markedRegions.Remove(region);
+            if (_selectedRegionId == regionId) _selectedRegionId = null;
+            if (_contextRegionId == regionId) _contextRegionId = null;
+
+            MarkedRegionRemoved?.Invoke(this, region);
+            MarkedRegionsChanged?.Invoke(this, EventArgs.Empty);
+            Invalidate();
+            this.Parent?.Invalidate();
+        }
+
+        private void RenameContextRegion() {
+            if (!_contextRegionId.HasValue) return;
+            var region = _markedRegions.FirstOrDefault(r => r.Id == _contextRegionId.Value);
+            if (region == null) return;
+
+            string? updatedName = PromptForFieldName(region.Name);
+            if (!string.IsNullOrWhiteSpace(updatedName)) {
+                region.Name = updatedName.Trim();
+                MarkedRegionsChanged?.Invoke(this, EventArgs.Empty);
+                Invalidate();
+                this.Parent?.Invalidate();
+            }
+        }
+
+        private string? PromptForFieldName(string currentName) {
+            using var dialog = new Form {
+                Text = "Rename Input Field",
+                Width = 340,
+                Height = 145,
+                FormBorderStyle = FormBorderStyle.FixedDialog,
+                StartPosition = FormStartPosition.CenterParent,
+                MaximizeBox = false,
+                MinimizeBox = false
+            };
+
+            var label = new Label { Left = 12, Top = 12, Width = 300, Text = "Input field name:" };
+            var textBox = new TextBox { Left = 12, Top = 36, Width = 298, Text = currentName };
+            var okButton = new Button { Text = "OK", Left = 152, Width = 75, Top = 70, DialogResult = DialogResult.OK };
+            var cancelButton = new Button { Text = "Cancel", Left = 235, Width = 75, Top = 70, DialogResult = DialogResult.Cancel };
+
+            dialog.Controls.Add(label);
+            dialog.Controls.Add(textBox);
+            dialog.Controls.Add(okButton);
+            dialog.Controls.Add(cancelButton);
+            dialog.AcceptButton = okButton;
+            dialog.CancelButton = cancelButton;
+
+            return dialog.ShowDialog(this) == DialogResult.OK ? textBox.Text : null;
         }
 
         private bool TryToggleNodeExpansion(SchemaNode node, float contentMouseY, float mouseX, float treeLeftX, int currentDepth, ref float currentY) {
@@ -536,15 +1117,6 @@ namespace SkiaMapper.Controls {
             }
         }
 
-        public float? GetNodeWorkspaceY(string nodePath) {
-            if (string.IsNullOrEmpty(nodePath)) return null;
-
-            if (_sourceNodeYCache.TryGetValue(nodePath, out float contentY)) {
-                return 32f + 8f + sourceVirtualScrollY + contentY;
-            }
-            return null;
-        }
-
         public SchemaNode? LoadSourceDocumentSchema(string filePath, int pageIndex = 0) {
             if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath)) {
                 DisplayPdfPreview(string.Empty);
@@ -561,6 +1133,8 @@ namespace SkiaMapper.Controls {
             MainForm.SourcePath = filePath;
             _sourceRoot = plugin.ParseSchema(filePath);
             _sourceNodeYCache.Clear();
+            _markedRegions.Clear();
+            _selectedRegionId = null;
             sourceVirtualScrollY = 0f;
 
             DisplayPdfPreview(filePath, pageIndex);
@@ -573,6 +1147,3 @@ namespace SkiaMapper.Controls {
         }
     }
 }
-//```[cite: 5, 8]
-
-//One quick reminder: if this file or `PdfDocumentSourceAdapter.cs` imports both `iText.Kernel.Pdf` and `PdfiumViewer`, qualify `PdfiumViewer.PdfDocument.Load(...)` (as done above) or add a `using` alias so `PdfDocument` stays unambiguous.
