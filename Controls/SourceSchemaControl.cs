@@ -206,6 +206,7 @@ namespace SkiaMapper.Controls {
             if (!string.IsNullOrWhiteSpace(filePath) &&
                 filePath.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase) &&
                 File.Exists(filePath)) {
+                using var waitCursor = new WaitCursorScope();
                 try {
                     using var pdfiumDoc = PdfiumViewer.PdfDocument.Load(filePath);
                     _pdfPageCount = pdfiumDoc.PageCount;
@@ -250,6 +251,7 @@ namespace SkiaMapper.Controls {
             _selectedRegionId = null;
 
             if (regions != null) {
+                using var waitCursor = new WaitCursorScope();
                 foreach (var r in regions) {
                     if (r == null) continue;
                     if (string.IsNullOrWhiteSpace(r.ExtractedText) && IsPdfSourceFile) {
@@ -429,6 +431,36 @@ namespace SkiaMapper.Controls {
             float right = left + (region.NormalizedWidth * pageRect.Width);
             float bottom = top + (region.NormalizedHeight * pageRect.Height);
             return new SKRect(left, top, right, bottom);
+        }
+
+        private SKRect GetRegionLabelPillRect(PdfMarkedRegion region, SKRect rect) {
+            string labelText = string.IsNullOrWhiteSpace(region.Name) ? "Field" : region.Name;
+            float textWidth = _regionLabelFont.MeasureText(labelText);
+            float pillW = textWidth + 10f;
+            float pillH = 15f;
+            float pillTop = rect.Top - pillH - 1f;
+            if (pillTop < HeaderHeight + 2f) {
+                pillTop = rect.Top + 1f;
+            }
+            float pillLeft = region.LabelOnRight ? (rect.Right - pillW) : rect.Left;
+            return new SKRect(pillLeft, pillTop, pillLeft + pillW, pillTop + pillH);
+        }
+
+        private PdfMarkedRegion? HitTestMarkedRegionLabel(float x, float y) {
+            int currentPageNum = _pdfPreviewPageIndex + 1;
+            for (int i = _markedRegions.Count - 1; i >= 0; i--) {
+                var region = _markedRegions[i];
+                if (region.PageNumber != currentPageNum) continue;
+
+                SKRect rect = GetRegionScreenRect(region);
+                if (rect.Width <= 0 || rect.Height <= 0) continue;
+
+                SKRect pillRect = GetRegionLabelPillRect(region, rect);
+                if (pillRect.Contains(x, y)) {
+                    return region;
+                }
+            }
+            return null;
         }
 
         private PdfMarkedRegion? HitTestMarkedRegion(float x, float y) {
@@ -692,16 +724,9 @@ namespace SkiaMapper.Controls {
                 canvas.DrawRect(rect, fillPaint);
                 canvas.DrawRect(rect, borderPaint);
 
-                // Label pill positioned just above the top-left of the marked rectangle (or inside top if clipped)
+                // Label pill positioned just above the top-left or top-right of the marked rectangle
                 string labelText = string.IsNullOrWhiteSpace(region.Name) ? "Field" : region.Name;
-                float textWidth = _regionLabelFont.MeasureText(labelText);
-                float pillW = textWidth + 10f;
-                float pillH = 15f;
-                float pillTop = rect.Top - pillH - 1f;
-                if (pillTop < HeaderHeight + 2f) {
-                    pillTop = rect.Top + 1f;
-                }
-                SKRect pillRect = new SKRect(rect.Left, pillTop, rect.Left + pillW, pillTop + pillH);
+                SKRect pillRect = GetRegionLabelPillRect(region, rect);
 
                 using var pillBg = new SKPaint { Color = strokeColor, Style = SKPaintStyle.Fill, IsAntialias = true };
                 using var pillText = new SKPaint { Color = SKColors.White, IsAntialias = true };
@@ -971,6 +996,15 @@ namespace SkiaMapper.Controls {
 
             if (e.Button != MouseButtons.Left) return;
 
+            var hitLabelRegion = HitTestMarkedRegionLabel(e.X, e.Y);
+            if (hitLabelRegion != null) {
+                hitLabelRegion.LabelOnRight = !hitLabelRegion.LabelOnRight;
+                _selectedRegionId = hitLabelRegion.Id;
+                MarkedRegionsChanged?.Invoke(this, EventArgs.Empty);
+                Invalidate();
+                return;
+            }
+
             if (hitRegion != null) {
                 _selectedRegionId = hitRegion.Id;
                 string nodePath = hitRegion.ToNodePath();
@@ -1014,7 +1048,8 @@ namespace SkiaMapper.Controls {
                     return;
                 }
 
-                if (HitTestMarkedRegion(e.X, e.Y) != null ||
+                if (HitTestMarkedRegionLabel(e.X, e.Y) != null ||
+                    HitTestMarkedRegion(e.X, e.Y) != null ||
                     _pdfPrevPageRect.Contains(e.X, e.Y) ||
                     _pdfNextPageRect.Contains(e.X, e.Y) ||
                     _pdfZoomOutRect.Contains(e.X, e.Y) ||
@@ -1074,10 +1109,12 @@ namespace SkiaMapper.Controls {
                         NormalizedHeight = Math.Clamp(height / _pdfRenderedPageRect.Height, 0f, 1f)
                     };
 
-                    try {
-                        region.ExtractedText = _pdfAdapter.ExtractTextFromRegion(_sourcePath, region);
-                    } catch (Exception ex) {
-                        MainForm.LogSink?.Invoke($"PDF text extraction failed for {region.Name}: {ex.Message}", "WARN", nameof(OnMouseUp));
+                    using (new WaitCursorScope()) {
+                        try {
+                            region.ExtractedText = _pdfAdapter.ExtractTextFromRegion(_sourcePath, region);
+                        } catch (Exception ex) {
+                            MainForm.LogSink?.Invoke($"PDF text extraction failed for {region.Name}: {ex.Message}", "WARN", nameof(OnMouseUp));
+                        }
                     }
 
                     _markedRegions.Add(region);
@@ -1280,6 +1317,7 @@ namespace SkiaMapper.Controls {
                 return null;
             }
 
+            using var waitCursor = new WaitCursorScope();
             var plugin = _plugins.FirstOrDefault(p => p.CanHandle(filePath));
             if (plugin == null) {
                 throw new NotSupportedException($"No source adapter registered for file: {filePath}");

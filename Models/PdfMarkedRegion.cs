@@ -20,6 +20,11 @@ namespace SkiaMapper.Models {
 
         public string ExtractedText { get; set; } = string.Empty;
 
+        /// <summary>
+        /// Controls whether the label pill is aligned to the right edge of the marked rectangle instead of the left.
+        /// </summary>
+        public bool LabelOnRight { get; set; } = false;
+
         public string ToNodePath() => $"{NodePathPrefix}{Id}";
 
         public static bool TryParseRegionId(string? nodePath, out Guid regionId) {

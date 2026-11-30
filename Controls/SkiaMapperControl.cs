@@ -287,34 +287,36 @@ public class SkiaMapperControl : SKControl {
 
     private void BtnExecuteTransform_Click(object? sender, EventArgs e) {
         try {
-            var generator = new SkiaMapper.Services.XsltMapGenerator(this.ActiveFunctoids, this.Connections);
-            generator.GenerateAndSaveMap();
+            using (new WaitCursorScope()) {
+                var generator = new SkiaMapper.Services.XsltMapGenerator(this.ActiveFunctoids, this.Connections);
+                generator.GenerateAndSaveMap();
 
-            var xslt = new XslCompiledTransform();
-            using (var reader = XmlReader.Create(MainForm.XsltPath)) {
-                xslt.Load(reader);
-            }
+                var xslt = new XslCompiledTransform();
+                using (var reader = XmlReader.Create(MainForm.XsltPath)) {
+                    xslt.Load(reader);
+                }
 
-            var args = new XsltArgumentList();
-            object extensionInstance = generator.BuildDynamicExtensionObject();
-            args.AddExtensionObject("urn:my-scripts", extensionInstance);
+                var args = new XsltArgumentList();
+                object extensionInstance = generator.BuildDynamicExtensionObject();
+                args.AddExtensionObject("urn:my-scripts", extensionInstance);
 
-            // Handle source XML reader dynamically based on whether it's an actual PDF or XML document
-            XmlReader sourceXmlReader;
-            bool isPdf = !string.IsNullOrEmpty(MainForm.SourcePath) && MainForm.SourcePath.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase);
+                // Handle source XML reader dynamically based on whether it's an actual PDF or XML document
+                XmlReader sourceXmlReader;
+                bool isPdf = !string.IsNullOrEmpty(MainForm.SourcePath) && MainForm.SourcePath.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase);
 
-            if (isPdf) {
-                string pdfXmlContent = SourcePanelControl != null
-                    ? SourcePanelControl.BuildPdfSourceXml()
-                    : SkiaMapper.Adapters.PdfSourcePlugin.GetPdfContentAsXmlString(MainForm.SourcePath);
-                sourceXmlReader = XmlReader.Create(new StringReader(pdfXmlContent));
-            } else {
-                sourceXmlReader = XmlReader.Create(MainForm.SourcePath);
-            }
+                if (isPdf) {
+                    string pdfXmlContent = SourcePanelControl != null
+                        ? SourcePanelControl.BuildPdfSourceXml()
+                        : SkiaMapper.Adapters.PdfSourcePlugin.GetPdfContentAsXmlString(MainForm.SourcePath);
+                    sourceXmlReader = XmlReader.Create(new StringReader(pdfXmlContent));
+                } else {
+                    sourceXmlReader = XmlReader.Create(MainForm.SourcePath);
+                }
 
-            using (sourceXmlReader)
-            using (var xmlWriter = XmlWriter.Create("POoutput.xml", xslt.OutputSettings)) {
-                xslt.Transform(sourceXmlReader, args, xmlWriter);
+                using (sourceXmlReader)
+                using (var xmlWriter = XmlWriter.Create("POoutput.xml", xslt.OutputSettings)) {
+                    xslt.Transform(sourceXmlReader, args, xmlWriter);
+                }
             }
 
             if (showOutputChecked) {
@@ -1581,6 +1583,7 @@ public class SkiaMapperControl : SKControl {
     }
 
     public void LoadConfiguration(string xmlContent) {
+        using var waitCursor = new WaitCursorScope();
         try {
             using var reader = new StringReader(xmlContent);
             var serializer = new XmlSerializer(typeof(MappingProjectState));
@@ -1655,6 +1658,7 @@ public class SkiaMapperControl : SKControl {
     }
 
     private void RehydrateFromXslt(string xsltPath) {
+        using var waitCursor = new WaitCursorScope();
         try {
             if (string.IsNullOrWhiteSpace(xsltPath) || !File.Exists(xsltPath)) return;
 

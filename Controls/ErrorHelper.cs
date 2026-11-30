@@ -56,6 +56,32 @@ namespace SkiaMapper.Controls {
         }
     }
 
+    /// <summary>
+    /// Displays the hourglass/wait cursor for the lifetime of the scope, safely supporting nested scopes.
+    /// </summary>
+    public sealed class WaitCursorScope : IDisposable {
+        private static int _depth = 0;
+        private bool _disposed;
+
+        public WaitCursorScope() {
+            if (_depth == 0) {
+                Application.UseWaitCursor = true;
+                Cursor.Current = Cursors.WaitCursor;
+            }
+            _depth++;
+        }
+
+        public void Dispose() {
+            if (_disposed) return;
+            _disposed = true;
+            _depth = Math.Max(0, _depth - 1);
+            if (_depth == 0) {
+                Application.UseWaitCursor = false;
+                Cursor.Current = Cursors.Default;
+            }
+        }
+    }
+
     public class AutoFadeMessageBox : Form {
         private System.Windows.Forms.Timer? _fadeTimer;
 
