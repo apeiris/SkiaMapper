@@ -164,7 +164,10 @@ public class DestinationSchemaControl : SKControl {
         }
 
         SKRect labelClipRect = new SKRect(0, 0, destinationFileEditRect.Left - 4f, HeaderHeight);
-        string destLabelText = !string.IsNullOrWhiteSpace(_destinationPath) ? $"Destination: {Path.GetFileName(_destinationPath)}" : "Destination Document";
+        string activeDestPath = !string.IsNullOrWhiteSpace(_destinationPath) ? _destinationPath : MainForm.DestinationPath;
+        string destLabelText = !string.IsNullOrWhiteSpace(activeDestPath)
+            ? $"Destination Document: {Path.GetFileName(activeDestPath)}"
+            : "Destination Document";
 
         canvas.Save();
         canvas.ClipRect(labelClipRect);
@@ -347,6 +350,7 @@ public class DestinationSchemaControl : SKControl {
             DestinationPathChanged?.Invoke(this, ofd.FileName);
             try {
                 _destinationRoot = MainForm.LoadSchemaFromFile(ofd.FileName);
+                MainForm.LogSink?.Invoke($"Loaded destination schema: {ofd.FileName}", "INFO", nameof(BrowseDestinationFile));
                 DestinationSchemaReloaded?.Invoke(this, EventArgs.Empty);
             } catch (Exception ex) {
                 MessageBox.Show($"Failed to load schema:\n{ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
@@ -371,9 +375,11 @@ public class DestinationSchemaControl : SKControl {
         _destinationPath = MainForm.DestinationPath;
         if (!string.IsNullOrEmpty(_destinationPath) && File.Exists(_destinationPath)) {
             string xmlContent = File.ReadAllText(_destinationPath);
-            using var editor = new ScriptEditorDialog(xmlContent, "Destination XML Schema");
+            MainForm.LogSink?.Invoke($"Loaded destination schema for editing: {_destinationPath}", "INFO", nameof(EditDestinationSchema));
+            using var editor = new EditorDialog(xmlContent, "Destination XML Schema");
             if (editor.ShowDialog() == DialogResult.OK) {
                 File.WriteAllText(_destinationPath, editor.ScriptContent);
+                MainForm.LogSink?.Invoke($"Saved destination schema: {_destinationPath}", "INFO", nameof(EditDestinationSchema));
                 _destinationRoot = MainForm.LoadSchemaFromFile(_destinationPath);
                 DestinationSchemaReloaded?.Invoke(this, EventArgs.Empty);
                 Invalidate();

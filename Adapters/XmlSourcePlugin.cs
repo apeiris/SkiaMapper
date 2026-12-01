@@ -13,7 +13,7 @@ namespace SkiaMapper.Adapters {
         }
 
         public SchemaNode ParseSchema(string filePath) {
-            return MainForm.LoadSchemaFromFile(filePath);
+            return MainForm.LoadSchemaFromFile(filePath)!;
         }
     }
 }

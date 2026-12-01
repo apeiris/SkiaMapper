@@ -23,6 +23,7 @@ public static class SchemaNodeToXsdExporter {
         using (FileStream fs = new FileStream(xsdOutputPath, FileMode.Create, FileAccess.Write)) {
             schema.Write(fs);
         }
+        SkiaMapper.MainForm.LogSink?.Invoke($"Saved XSD schema: {xsdOutputPath}", "INFO", nameof(ExportSchemaNodeToXsd));
     }
 
     private static XmlSchemaElement ConvertNodeToXsdElement(SchemaNode node) {

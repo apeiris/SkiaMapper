@@ -13,9 +13,18 @@ using System.Runtime.CompilerServices;
 
 namespace SkiaMapper {
     public partial class MainForm : Form {
+        private static MainForm? _activeInstance;
+        private static string _xsltPath = string.Empty;
+
         public static string SourcePath { get; set; } = string.Empty;
         public static string DestinationPath { get; set; } = string.Empty;
-        public static string XsltPath { get; set; } = string.Empty;
+        public static string XsltPath {
+            get => _xsltPath;
+            set {
+                _xsltPath = value ?? string.Empty;
+                _activeInstance?.UpdateWindowTitle();
+            }
+        }
         private string repositorySourcePath = string.Empty;
         private string repositoryDestinationPath = string.Empty;
 
@@ -49,11 +58,11 @@ namespace SkiaMapper {
 
 
 
-        public void AppendLog(string message, string level = "INFO", [CallerMemberName] string caller = "") {
+        public void AppendLog(string message, string level = "INFO", [CallerMemberName] string caller = "",[CallerFilePath] string filePath = "") {
             if (rtbLog == null || rtbLog.IsDisposed) return;
 
             if (rtbLog.InvokeRequired) {
-                rtbLog.BeginInvoke(new Action(() => AppendLog(message, level, caller)));
+                rtbLog.BeginInvoke(new Action(() => AppendLog(message, level, caller, filePath)));
                 return;
             }
 
@@ -93,8 +102,20 @@ namespace SkiaMapper {
         }
         public MainForm() {
             InitializeComponent();
+            _activeInstance = this;
             LogSink = (msg, level, caller) => AppendLog(msg, level, caller);
             WireEvents();
+        }
+
+        public void UpdateWindowTitle() {
+            if (IsDisposed) return;
+            if (InvokeRequired) {
+                BeginInvoke(new Action(UpdateWindowTitle));
+                return;
+            }
+            const string baseTitle = "SkiaMapper ";
+            string xsltName = !string.IsNullOrWhiteSpace(_xsltPath) ? Path.GetFileName(_xsltPath) : string.Empty;
+            Text = string.IsNullOrEmpty(xsltName) ? baseTitle : $"{baseTitle} [{xsltName}]";
         }
         private void WireEvents() {
             txtRepositorySource.TextChanged += (s, e) => {
@@ -118,6 +139,11 @@ namespace SkiaMapper {
             btnClearLog.Click += (s, e) => rtbLog.Clear();
 
         }
+        private static string WorkspaceStateFilePath => Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "SkiaMapper",
+            "last_workspace.xml");
+
         protected override void OnLoad(EventArgs e) {
             base.OnLoad(e);
             // Guard against running file IO/Roslyn parsing during Visual Studio design mode
@@ -128,11 +154,20 @@ namespace SkiaMapper {
             string defaultSource = Path.Combine(path, "850_POMultiline.xml");
             string defaultDest = Path.Combine(path, "outputSchema.xml");
             string defaultXslt = Path.Combine(path, "Transform.xslt");
+            EnsureSpecimenFilesExist(defaultSource, defaultDest);
+            LoadBuiltInFunctoids();
+
+            if (mapperControl.LoadWorkspaceFromFile(WorkspaceStateFilePath)) {
+                RepositorySourcePath = SourcePath;
+                RepositoryDestinationPath = DestinationPath;
+                if (string.IsNullOrEmpty(XsltPath)) XsltPath = defaultXslt;
+                AppendLog($"Restored previous workspace ({WorkspaceStateFilePath})");
+                return;
+            }
+
             if (string.IsNullOrEmpty(RepositorySourcePath)) RepositorySourcePath = defaultSource;
             if (string.IsNullOrEmpty(RepositoryDestinationPath)) RepositoryDestinationPath = defaultDest;
             if (string.IsNullOrEmpty(XsltPath)) XsltPath = defaultXslt;
-            EnsureSpecimenFilesExist(RepositorySourcePath, RepositoryDestinationPath);
-            LoadBuiltInFunctoids();
             if (File.Exists(defaultSource)) {
                 SchemaNode? sroot = LoadSchemaFromFile(defaultSource);
                 if (sroot != null) {
@@ -154,6 +189,19 @@ namespace SkiaMapper {
 
                 mapperControl.Invalidate();
                 
+            }
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e) {
+            base.OnFormClosing(e);
+            if (LicenseManager.UsageMode == LicenseUsageMode.Designtime || DesignMode) {
+                return;
+            }
+
+            try {
+                mapperControl?.SaveWorkspaceToFile(WorkspaceStateFilePath);
+            } catch (Exception ex) {
+                AppendLog($"Failed to save workspace on exit: {ex.Message}", "WARN");
             }
         }
         private void LoadBuiltInFunctoids() {
@@ -184,6 +232,7 @@ namespace SkiaMapper {
 
                         if (mapperControl != null) mapperControl.AvailableFunctoids = container?.Functoids ?? new();
                         mapperControl?.Invalidate();
+                        AppendLog($"Loaded functoids catalog: {functoidsPath}", "INFO", nameof(LoadBuiltInFunctoids));
                     }
                 }
             } catch (Exception ex) {
@@ -408,6 +457,7 @@ namespace SkiaMapper {
                           <PostalCode>90210</PostalCode>
                         </s0:SourceProfile>";
                 File.WriteAllText(sourcePath, rawSourceXml);
+                LogSink?.Invoke($"Saved specimen source file: {sourcePath}", "INFO", nameof(EnsureSpecimenFilesExist));
             }
 
             if (!File.Exists(destPath)) {
@@ -423,6 +473,7 @@ namespace SkiaMapper {
                                         <Ten_Into_Three></Ten_Into_Three>
                                         </ns0:DestinationUser>";
                 File.WriteAllText(destPath, rawDestXml);
+                LogSink?.Invoke($"Saved specimen destination file: {destPath}", "INFO", nameof(EnsureSpecimenFilesExist));
             }
         }
 
@@ -437,6 +488,7 @@ namespace SkiaMapper {
 
                 string jsonString = JsonSerializer.Serialize(rootNode, options);
                 File.WriteAllText(filePath, jsonString);
+                LogSink?.Invoke($"Saved JSON schema: {filePath}", "INFO", nameof(SaveSchemaToFile));
             }
 
             // Load the SchemaNode tree back from a JSON file
@@ -444,6 +496,7 @@ namespace SkiaMapper {
                 if (!File.Exists(filePath)) return null;
 
                 string jsonString = File.ReadAllText(filePath);
+                LogSink?.Invoke($"Loaded JSON schema: {filePath}", "INFO", nameof(LoadSavedSchema));
                 var options = new JsonSerializerOptions {
                     PropertyNameCaseInsensitive = true
                 };

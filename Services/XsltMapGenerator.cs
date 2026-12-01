@@ -45,6 +45,7 @@ namespace SkiaMapper.Services {
                 // FIX: Use UTF8Encoding with false to omit the BOM header bytes
                 File.WriteAllText(xsltName, xsltOutput,new UTF8Encoding(false));
                 MainForm.XsltPath = xsltName;
+                MainForm.LogSink?.Invoke($"Saved generated XSLT: {Path.GetFullPath(xsltName)}", "XSLT", nameof(GenerateAndSaveMap));
             } catch (Exception ex) {
                 MessageBox.Show($"XSLT generation failed:\n{ex.Message}", "Pipeline Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
@@ -290,7 +291,7 @@ namespace SkiaMapper.Services {
             string currentLoopPath = hasLoop ? node.LoopSourcePath : activeLoopPath;
 
             if (node.IsAttribute) {
-                string attrName = node.Name.TrimStart('@');
+                string attrName = SanitizeXmlName(node.Name.TrimStart('@'));
                 sb.AppendLine($"{indent}<xsl:attribute name=\"{attrName}\">");
                 if (!string.IsNullOrEmpty(node.ValueExpression)) {
                     string expr = node.ValueExpression;
@@ -312,6 +313,11 @@ namespace SkiaMapper.Services {
                 indent = new string(' ', indentLevel * 2);
             }
 
+            ParseLiteralElementName(node.Name, out string elemName, out string? loopIdAttr);
+            string openAttrs = loopIdAttr != null
+                ? $" LoopId=\"{System.Security.SecurityElement.Escape(loopIdAttr)}\""
+                : string.Empty;
+
             var attributeChildren = node.Children.Values.Where(c => c.IsAttribute).ToList();
             var elementChildren = node.Children.Values.Where(c => !c.IsAttribute).ToList();
 
@@ -328,14 +334,14 @@ namespace SkiaMapper.Services {
                     bool isFunctionCall = expr.Contains("(");
                     string doeAttr = isFunctionCall ? " disable-output-escaping=\"yes\"" : "";
 
-                    sb.AppendLine($"{indent}<{node.Name}>");
+                    sb.AppendLine($"{indent}<{elemName}{openAttrs}>");
                     sb.AppendLine($"{indent}  <xsl:value-of select=\"{expr}\"{doeAttr} />");
-                    sb.AppendLine($"{indent}</{node.Name}>");
+                    sb.AppendLine($"{indent}</{elemName}>");
                 } else {
-                    sb.AppendLine($"{indent}<{node.Name}/>");
+                    sb.AppendLine($"{indent}<{elemName}{openAttrs}/>");
                 }
             } else {
-                sb.AppendLine($"{indent}<{node.Name}>");
+                sb.AppendLine($"{indent}<{elemName}{openAttrs}>");
 
                 foreach (var attrChild in attributeChildren) {
                     RenderNodeRecursive(attrChild, sb, indentLevel + 1, currentLoopPath);
@@ -345,7 +351,7 @@ namespace SkiaMapper.Services {
                     RenderNodeRecursive(elemChild, sb, indentLevel + 1, currentLoopPath);
                 }
 
-                sb.AppendLine($"{indent}</{node.Name}>");
+                sb.AppendLine($"{indent}</{elemName}>");
             }
 
             if (hasLoop) {
@@ -353,6 +359,38 @@ namespace SkiaMapper.Services {
                 indent = new string(' ', indentLevel * 2);
                 sb.AppendLine($"{indent}</xsl:for-each>");
             }
+        }
+
+        private static void ParseLiteralElementName(string rawName, out string elementName, out string? loopIdAttr) {
+            loopIdAttr = null;
+            string trimmed = (rawName ?? string.Empty).Trim();
+
+            int openBracket = trimmed.IndexOf('[');
+            int closeBracket = openBracket >= 0 ? trimmed.IndexOf(']', openBracket + 1) : -1;
+            if (openBracket > 0 && closeBracket > openBracket) {
+                string prefix = trimmed.Substring(0, openBracket).Trim();
+                string inside = trimmed.Substring(openBracket + 1, closeBracket - openBracket - 1).Trim();
+                elementName = SanitizeXmlName(prefix);
+                if (!string.IsNullOrEmpty(inside)) {
+                    loopIdAttr = inside;
+                }
+                return;
+            }
+
+            elementName = SanitizeXmlName(trimmed);
+        }
+
+        private static string SanitizeXmlName(string name) {
+            if (string.IsNullOrWhiteSpace(name)) return "Node";
+            var sb = new StringBuilder(name.Length);
+            for (int i = 0; i < name.Length; i++) {
+                char c = name[i];
+                bool valid = i == 0
+                    ? (char.IsLetter(c) || c == '_')
+                    : (char.IsLetterOrDigit(c) || c == '_' || c == '-' || c == '.' || c == ':');
+                sb.Append(valid ? c : '_');
+            }
+            return sb.ToString();
         }
         private class XsltTreeNode {
             public string Name { get; set; } = "";

@@ -295,6 +295,7 @@ public class SkiaMapperControl : SKControl {
                 using (var reader = XmlReader.Create(MainForm.XsltPath)) {
                     xslt.Load(reader);
                 }
+                MainForm.LogSink?.Invoke($"Loaded XSLT stylesheet: {MainForm.XsltPath}", "XSLT", nameof(BtnExecuteTransform_Click));
 
                 var args = new XsltArgumentList();
                 object extensionInstance = generator.BuildDynamicExtensionObject();
@@ -309,14 +310,17 @@ public class SkiaMapperControl : SKControl {
                         ? SourcePanelControl.BuildPdfSourceXml()
                         : SkiaMapper.Adapters.PdfSourcePlugin.GetPdfContentAsXmlString(MainForm.SourcePath);
                     sourceXmlReader = XmlReader.Create(new StringReader(pdfXmlContent));
+                    MainForm.LogSink?.Invoke($"Loaded PDF source data: {MainForm.SourcePath}", "INFO", nameof(BtnExecuteTransform_Click));
                 } else {
                     sourceXmlReader = XmlReader.Create(MainForm.SourcePath);
+                    MainForm.LogSink?.Invoke($"Loaded source XML: {MainForm.SourcePath}", "INFO", nameof(BtnExecuteTransform_Click));
                 }
 
                 using (sourceXmlReader)
                 using (var xmlWriter = XmlWriter.Create("POoutput.xml", xslt.OutputSettings)) {
                     xslt.Transform(sourceXmlReader, args, xmlWriter);
                 }
+                MainForm.LogSink?.Invoke($"Saved transform output: {Path.GetFullPath("POoutput.xml")}", "INFO", nameof(BtnExecuteTransform_Click));
             }
 
             if (showOutputChecked) {
@@ -442,7 +446,7 @@ public class SkiaMapperControl : SKControl {
 
     private void EditScriptItem_Click(object? sender, EventArgs e) {
         if (contextTargetInstance != null) {
-            using var editor = new ScriptEditorDialog(contextTargetInstance, this);
+            using var editor = new EditorDialog(contextTargetInstance, this);
             if (editor.ShowDialog() == DialogResult.OK) {
                 isCanvasDirty = true;
                 Invalidate();
@@ -1018,9 +1022,11 @@ public class SkiaMapperControl : SKControl {
                     if (!string.IsNullOrEmpty(MainForm.DestinationPath) && File.Exists(MainForm.DestinationPath)) {
                         try {
                             string xmlContent = File.ReadAllText(MainForm.DestinationPath);
-                            using var editor = new ScriptEditorDialog(xmlContent, "Destination XML Schema");
+                            MainForm.LogSink?.Invoke($"Loaded destination schema for editing: {MainForm.DestinationPath}", "INFO", nameof(OnMouseDown));
+                            using var editor = new EditorDialog(xmlContent, "Destination XML Schema");
                             if (editor.ShowDialog() == DialogResult.OK) {
                                 File.WriteAllText(MainForm.DestinationPath, editor.ScriptContent);
+                                MainForm.LogSink?.Invoke($"Saved destination schema: {MainForm.DestinationPath}", "INFO", nameof(OnMouseDown));
                                 this.DestinationRoot = MainForm.LoadSchemaFromFile(MainForm.DestinationPath);
                                 MainForm.LogSink?.Invoke($"Destination Schema updated: {MainForm.DestinationPath}", "INFO", nameof(OnMouseDown));
                                 Invalidate();
@@ -1122,18 +1128,7 @@ public class SkiaMapperControl : SKControl {
 
                     using (var sfd = new SaveFileDialog { Filter = "Mapping Files (*.xslt)|*.xslt", DefaultExt = "xslt", AddExtension = true, Title = "Save Mapping Project & Schemas", FileName = MainForm.XsltPath }) {
                         if (sfd.ShowDialog() == DialogResult.OK) {
-                            var state = new MappingProjectState {
-                                SourceSchemaPath = MainForm.SourcePath,
-                                DestinationSchemaPath = MainForm.DestinationPath,
-                                ActiveFunctoids = this.ActiveFunctoids.ToList(),
-                                Connections = this.Connections.ToList(),
-                                PdfMarkedRegions = this.SourcePanelControl?.MarkedRegions.ToList() ?? new()
-                            };
-
-                            var serializer = new XmlSerializer(typeof(MappingProjectState));
-                            using var writer = new StreamWriter(sfd.FileName);
-                            serializer.Serialize(writer, state);
-
+                            SaveWorkspaceToFile(sfd.FileName);
                             MainForm.LogSink?.Invoke($"Saved Mapping XSLT: {sfd.FileName}", "INFO", nameof(ProcessLeftClickToolPalette));
                             isCanvasDirty = false;
                             Invalidate();
@@ -1144,8 +1139,9 @@ public class SkiaMapperControl : SKControl {
                 case var loc when loadBtnRect.Contains(loc.X, loc.Y):
                     using (var ofd = new OpenFileDialog { Filter = "XML & XSLT Files (*.xml;*.xslt;*.xsl)|*.xml;*.xslt;*.xsl|All Files (*.*)|*.*", Title = "Load Mapping Schema" }) {
                         if (ofd.ShowDialog() == DialogResult.OK) {
+                            MainForm.XsltPath = ofd.FileName;
+                            MainForm.LogSink?.Invoke($"Loaded mapping project: {ofd.FileName}", "INFO", nameof(ProcessLeftClickToolPalette));
                             LoadConfiguration(File.ReadAllText(ofd.FileName));
-                            this.FindForm()?.Text = $"Working on {ofd.FileName}";
                             isCanvasDirty = false;
                             Invalidate();
                         }
@@ -1582,12 +1578,63 @@ public class SkiaMapperControl : SKControl {
         return $"Transform_{functoidName.Replace(" ", "")}_{functoidId}";
     }
 
-    public void LoadConfiguration(string xmlContent) {
+    public void SaveWorkspaceToFile(string filePath) {
+        string? dir = Path.GetDirectoryName(filePath);
+        if (!string.IsNullOrWhiteSpace(dir)) {
+            Directory.CreateDirectory(dir);
+        }
+
+        var state = new MappingProjectState {
+            SourceSchemaPath = MainForm.SourcePath,
+            DestinationSchemaPath = MainForm.DestinationPath,
+            XsltPath = MainForm.XsltPath,
+            ActiveFunctoids = this.ActiveFunctoids.ToList(),
+            Connections = this.Connections.ToList(),
+            PdfMarkedRegions = this.SourcePanelControl?.MarkedRegions.ToList() ?? new(),
+            LeftTreeWidth = this.leftTreeWidth,
+            RightTreeWidth = this.rightTreeWidth,
+            PaletteLeft = this.paletteBounds.Left,
+            PaletteTop = this.paletteBounds.Top,
+            IsPaletteExpanded = this.isPaletteExpanded,
+            PdfPageIndex = this.SourcePanelControl?.PdfPageIndex ?? 0,
+            PdfZoom = this.SourcePanelControl?.PdfZoom ?? 1.0f,
+            PdfPanX = this.SourcePanelControl?.PdfPanX ?? 0f,
+            PdfPanY = this.SourcePanelControl?.PdfPanY ?? 0f
+        };
+
+        var serializer = new XmlSerializer(typeof(MappingProjectState));
+        using var writer = new StreamWriter(filePath);
+        serializer.Serialize(writer, state);
+        MainForm.LogSink?.Invoke($"Saved workspace file: {filePath}", "INFO", nameof(SaveWorkspaceToFile));
+    }
+
+    public bool LoadWorkspaceFromFile(string filePath) {
+        if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath)) return false;
+        string xmlContent = File.ReadAllText(filePath);
+        MainForm.LogSink?.Invoke($"Loaded workspace file: {filePath}", "INFO", nameof(LoadWorkspaceFromFile));
+        return LoadConfiguration(xmlContent);
+    }
+
+    public bool LoadConfiguration(string xmlContent) {
         using var waitCursor = new WaitCursorScope();
         try {
             using var reader = new StringReader(xmlContent);
             var serializer = new XmlSerializer(typeof(MappingProjectState));
             if (serializer.Deserialize(reader) is MappingProjectState state) {
+                if (state.LeftTreeWidth >= 150f) {
+                    leftTreeWidth = state.LeftTreeWidth;
+                }
+                if (state.RightTreeWidth >= 150f) {
+                    rightTreeWidth = state.RightTreeWidth;
+                }
+                if (state.PaletteLeft >= 0f && state.PaletteTop >= 0f) {
+                    float pw = paletteBounds.Width;
+                    float ph = paletteBounds.Height;
+                    paletteBounds = new SKRect(state.PaletteLeft, state.PaletteTop, state.PaletteLeft + pw, state.PaletteTop + ph);
+                }
+                isPaletteExpanded = state.IsPaletteExpanded;
+                PerformLayout();
+
                 if (!string.IsNullOrWhiteSpace(state.SourceSchemaPath) && File.Exists(state.SourceSchemaPath)) {
                     if (state.SourceSchemaPath.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase)) {
                         SourcePanelControl.LoadSourceDocumentSchema(state.SourceSchemaPath);
@@ -1598,8 +1645,13 @@ public class SkiaMapperControl : SKControl {
                     }
                 }
 
+                if (!string.IsNullOrWhiteSpace(state.XsltPath)) {
+                    MainForm.XsltPath = state.XsltPath;
+                }
+
                 if (!string.IsNullOrWhiteSpace(state.DestinationSchemaPath) && File.Exists(state.DestinationSchemaPath)) {
                     MainForm.DestinationPath = state.DestinationSchemaPath;
+                    DestinationPanelControl.DestinationPath = state.DestinationSchemaPath;
                     DestinationRoot = MainForm.LoadSchemaFromFile(state.DestinationSchemaPath);
                 }
 
@@ -1614,6 +1666,11 @@ public class SkiaMapperControl : SKControl {
                     SourcePanelControl.SetMarkedRegions(state.PdfMarkedRegions);
                 }
 
+                if (!string.IsNullOrWhiteSpace(state.SourceSchemaPath) &&
+                    state.SourceSchemaPath.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase)) {
+                    SourcePanelControl.RestorePdfViewState(state.PdfPageIndex, state.PdfZoom, state.PdfPanX, state.PdfPanY);
+                }
+
                 Connections.Clear();
                 if (state.Connections != null) {
                     foreach (var c in state.Connections) {
@@ -1624,10 +1681,12 @@ public class SkiaMapperControl : SKControl {
                 SyncConnectedSourcePaths();
                 isCanvasDirty = false;
                 Invalidate();
+                return true;
             }
         } catch (Exception ex) {
             ErrorHelper.HandleException(ex, "Failed to load mapping project");
         }
+        return false;
     }
 
     private bool TryToggleNodeExpansion(SchemaNode node, float contentMouseY, float mouseX, float treeLeftX, int currentDepth, ref float currentY) {
@@ -1664,6 +1723,7 @@ public class SkiaMapperControl : SKControl {
 
             MainForm.XsltPath = xsltPath;
             string content = File.ReadAllText(xsltPath);
+            MainForm.LogSink?.Invoke($"Loaded XSLT project: {xsltPath}", "INFO", nameof(RehydrateFromXslt));
 
             var regexOptions = System.Text.RegularExpressions.RegexOptions.IgnoreCase;
             var timeout = TimeSpan.FromSeconds(1);
@@ -1689,6 +1749,7 @@ public class SkiaMapperControl : SKControl {
                 string destPath = destMatch.Groups[1].Value.Trim();
                 if (File.Exists(destPath)) {
                     MainForm.DestinationPath = destPath;
+                    DestinationPanelControl.DestinationPath = destPath;
                     DestinationRoot = MainForm.LoadSchemaFromFile(destPath);
                 }
             }
@@ -1701,7 +1762,7 @@ public class SkiaMapperControl : SKControl {
     #region Script Modification & Connection Pruning Helpers
 
     /// <summary>
-    /// Called when a functoid's C# script block is edited inside ScriptEditorDialog.
+    /// Called when a functoid's C# script block is edited inside EditorDialog.
     /// Triggers Roslyn re-analysis of parameter ports and updates custom method name tracking.
     /// </summary>
     public void OnFunctoidScriptModified(FunctoidInstance instance) {

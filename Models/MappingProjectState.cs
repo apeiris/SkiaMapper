@@ -13,6 +13,9 @@ namespace SkiaMapper.Models {
         [XmlElement("DestinationSchemaPath")]
         public string DestinationSchemaPath { get; set; } = string.Empty;
 
+        [XmlElement("XsltPath")]
+        public string XsltPath { get; set; } = string.Empty;
+
         [XmlArray("ActiveFunctoids")]
         [XmlArrayItem("FunctoidInstance")]
         public List<FunctoidInstance> ActiveFunctoids { get; set; } = new();
@@ -24,5 +27,32 @@ namespace SkiaMapper.Models {
         [XmlArray("PdfMarkedRegions")]
         [XmlArrayItem("PdfMarkedRegion")]
         public List<PdfMarkedRegion> PdfMarkedRegions { get; set; } = new();
+
+        [XmlElement("LeftTreeWidth")]
+        public float LeftTreeWidth { get; set; }
+
+        [XmlElement("RightTreeWidth")]
+        public float RightTreeWidth { get; set; }
+
+        [XmlElement("PaletteLeft")]
+        public float PaletteLeft { get; set; } = -1f;
+
+        [XmlElement("PaletteTop")]
+        public float PaletteTop { get; set; } = -1f;
+
+        [XmlElement("IsPaletteExpanded")]
+        public bool IsPaletteExpanded { get; set; } = true;
+
+        [XmlElement("PdfPageIndex")]
+        public int PdfPageIndex { get; set; } = 0;
+
+        [XmlElement("PdfZoom")]
+        public float PdfZoom { get; set; } = 1.0f;
+
+        [XmlElement("PdfPanX")]
+        public float PdfPanX { get; set; } = 0f;
+
+        [XmlElement("PdfPanY")]
+        public float PdfPanY { get; set; } = 0f;
     }
 }

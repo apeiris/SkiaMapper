@@ -83,6 +83,11 @@ namespace SkiaMapper.Controls {
         private readonly List<PdfMarkedRegion> _markedRegions = new();
         public IReadOnlyList<PdfMarkedRegion> MarkedRegions => _markedRegions;
 
+        public int PdfPageIndex => _pdfPreviewPageIndex;
+        public float PdfZoom => _pdfZoom;
+        public float PdfPanX => _pdfPanX;
+        public float PdfPanY => _pdfPanY;
+
         private readonly HashSet<string> _connectedNodePaths = new(StringComparer.OrdinalIgnoreCase);
         private string? _draggingNodePath;
         private Guid? _selectedRegionId;
@@ -231,6 +236,7 @@ namespace SkiaMapper.Controls {
                         using var decodedBitmap = SKBitmap.Decode(ms);
                         if (decodedBitmap != null) {
                             _pdfPreviewImage = SKImage.FromBitmap(decodedBitmap);
+                            MainForm.LogSink?.Invoke($"Loaded PDF page {_pdfPreviewPageIndex + 1}/{_pdfPageCount}: {filePath}", "INFO", nameof(DisplayPdfPreview));
                         }
                     } else {
                         _pdfPreviewPageIndex = 0;
@@ -395,6 +401,31 @@ namespace SkiaMapper.Controls {
                 float relY = anchorPoint.Value.Y - (centerY + _pdfPanY);
                 _pdfPanX += relX * (1f - scaleFactor);
                 _pdfPanY += relY * (1f - scaleFactor);
+            }
+
+            _pdfRenderedPageRect = ComputePdfRenderedPageRect(Width, Height);
+            Invalidate();
+            this.Parent?.Invalidate();
+        }
+
+        public void RestorePdfViewState(int pageIndex, float zoom, float panX, float panY) {
+            if (!IsPdfSourceFile) return;
+
+            if (_pdfPageCount > 0) {
+                int clampedPage = Math.Clamp(pageIndex, 0, _pdfPageCount - 1);
+                if (clampedPage != _pdfPreviewPageIndex) {
+                    DisplayPdfPreview(_sourcePath, clampedPage);
+                }
+            }
+
+            _pdfZoom = Math.Clamp(zoom <= 0f ? 1.0f : zoom, PdfMinZoom, PdfMaxZoom);
+            if (_pdfZoom <= PdfMinZoom + 0.001f) {
+                _pdfZoom = 1.0f;
+                _pdfPanX = 0f;
+                _pdfPanY = 0f;
+            } else {
+                _pdfPanX = panX;
+                _pdfPanY = panY;
             }
 
             _pdfRenderedPageRect = ComputePdfRenderedPageRect(Width, Height);
@@ -1277,6 +1308,7 @@ namespace SkiaMapper.Controls {
                         string xml = interchanges.First().Serialize();
                         filePath = Path.ChangeExtension(filePath, ".xml");
                         File.WriteAllText(filePath, xml);
+                        MainForm.LogSink?.Invoke($"Saved converted EDI XML: {filePath}", "INFO", nameof(BrowseSourceFile));
                     } catch { }
                 }
 
@@ -1300,9 +1332,11 @@ namespace SkiaMapper.Controls {
                 }
 
                 string xmlContent = File.ReadAllText(_sourcePath);
-                using var editor = new ScriptEditorDialog(xmlContent, "Source XML Schema");
+                MainForm.LogSink?.Invoke($"Loaded source schema for editing: {_sourcePath}", "INFO", nameof(EditSourceSchema));
+                using var editor = new EditorDialog(xmlContent, "Source XML Schema");
                 if (editor.ShowDialog() == DialogResult.OK) {
                     File.WriteAllText(_sourcePath, editor.ScriptContent);
+                    MainForm.LogSink?.Invoke($"Saved source schema: {_sourcePath}", "INFO", nameof(EditSourceSchema));
                     var plugin = _plugins.FirstOrDefault(p => p.CanHandle(_sourcePath)) ?? _plugins.First();
                     _sourceRoot = plugin.ParseSchema(_sourcePath);
                     SourceSchemaReloaded?.Invoke(this, EventArgs.Empty);
@@ -1333,6 +1367,7 @@ namespace SkiaMapper.Controls {
             sourceVirtualScrollY = 0f;
 
             DisplayPdfPreview(filePath, pageIndex);
+            MainForm.LogSink?.Invoke($"Loaded source document: {filePath}", "INFO", nameof(LoadSourceDocumentSchema));
 
             SourcePathChanged?.Invoke(this, filePath);
             SourceSchemaReloaded?.Invoke(this, EventArgs.Empty);
