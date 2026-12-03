@@ -38,3 +38,69 @@ For repeating rows (such as institutional claim service lines):
    - Generate `CanvasMapExport.xslt` (showing the active `.xslt` name in the `MainForm` title bar).
    - Execute the transformation, write `POoutput.xml`, and open it in the non-modal **Transformed output** viewer.
 3. Click **Save** in the toolbox to save the `.xslt` mapping project (your active workspace, splitter widths, and PDF zoom/pan state are also saved automatically when closing the app).
+
+
+## 7. Example: Mapping Box 1 (Billing Provider) to `Loop [2010AA]`
+On a UB-04 Institutional Claim (`InstitutionalClaim5010.txt.pdf`), **Box 1** (top-left) contains the **Billing Provider Name, Street Address, and City / State / ZIP**.
+
+In `X223-837-institutional-claim.xml`, these fields map under:
+`Interchange` -> `FunctionGroup` -> `Transaction` -> `HierarchicalLoop [2000A]` -> `Loop [2010AA]`
+
+### Option A: Mark Separate Boxes in Box 1 (No Functoids Needed)
+1. Zoom into **Box 1** on Page 1 using the mouse wheel or `+` button.
+2. Draw separate rectangles over each part and rename them:
+   - `Box1_Name` -> drag port to **`Loop [2010AA] / NM1 / NM103`**
+   - `Box1_Address` -> drag port to **`Loop [2010AA] / N3 / N301`**
+   - `Box1_City` -> drag port to **`Loop [2010AA] / N4 / N401`**
+   - `Box1_State` -> drag port to **`Loop [2010AA] / N4 / N402`**
+   - `Box1_Zip` -> drag port to **`Loop [2010AA] / N4 / N403`**
+3. *(Optional)* Drop a **Trim** functoid between any field and its destination to remove extra whitespace.
+
+### Option B: Mark All of Box 1 Once + Use Functoids to Parse Lines
+1. Draw one rectangle covering all of **Box 1** and rename it **`Box1_BillingProvider`**.
+2. Drag **5** copies of **Trim** (from the **String** category in the Functoid Toolbox) onto the center canvas, and connect **`Box1_BillingProvider`** to the input port of each one.
+3. **Right-click each functoid -> Edit Script Block...** (`EditorDialog`), replace the script body with the corresponding C# snippet, and click **Save & Apply**:
+
+   - **To `Loop [2010AA] / NM1 / NM103` (Provider Name — Line 1):**
+     ```csharp
+     public string GetBox1Name(string box1) {
+         var lines = (box1 ?? "").Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+         return lines.Length > 0 ? lines[0].Trim() : string.Empty;
+     }
+     ```
+   - **To `Loop [2010AA] / N3 / N301` (Address — Line 2):**
+     ```csharp
+     public string GetBox1Address(string box1) {
+         var lines = (box1 ?? "").Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+         return lines.Length > 1 ? lines[1].Trim() : string.Empty;
+     }
+     ```
+   - **To `Loop [2010AA] / N4 / N401` (City — Line 3):**
+     ```csharp
+     public string GetBox1City(string box1) {
+         var lines = (box1 ?? "").Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+         if (lines.Length < 3) return string.Empty;
+         var m = System.Text.RegularExpressions.Regex.Match(lines[2].Trim(), @"^(.+?)[,\s]+([A-Za-z]{2})\s+(\d{5}(?:-\d{4})?)");
+         return m.Success ? m.Groups[1].Value.Trim() : string.Empty;
+     }
+     ```
+   - **To `Loop [2010AA] / N4 / N402` (State — Line 3):**
+     ```csharp
+     public string GetBox1State(string box1) {
+         var lines = (box1 ?? "").Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+         if (lines.Length < 3) return string.Empty;
+         var m = System.Text.RegularExpressions.Regex.Match(lines[2].Trim(), @"^(.+?)[,\s]+([A-Za-z]{2})\s+(\d{5}(?:-\d{4})?)");
+         return m.Success ? m.Groups[2].Value.Trim() : string.Empty;
+     }
+     ```
+   - **To `Loop [2010AA] / N4 / N403` (ZIP — Line 3):**
+     ```csharp
+     public string GetBox1Zip(string box1) {
+         var lines = (box1 ?? "").Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+         if (lines.Length < 3) return string.Empty;
+         var m = System.Text.RegularExpressions.Regex.Match(lines[2].Trim(), @"^(.+?)[,\s]+([A-Za-z]{2})\s+(\d{5}(?:-\d{4})?)");
+         return m.Success ? m.Groups[3].Value.Trim() : string.Empty;
+     }
+     ```
+
+4. Click **Execute** in the Functoid Toolbox to verify the generated `<Loop LoopId="2010AA">` output in `POoutput.xml`.
