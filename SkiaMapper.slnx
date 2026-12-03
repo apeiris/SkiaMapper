@@ -1,5 +1,8 @@
 <Solution>
   <Folder Name="/Solution Items/">
+    <File Path="C:/ASC X12/005010/Technical Reports/Type 3/Finals/Examples/005010X223 Health Care Claim Institutional/X223-837-institutional-claim.xml" />
+    <File Path="C:/EDI/TestCases/InstitutionalClaim5010.txt.pdf" />
+    <File Path="howToMap_Sample.md" />
     <File Path="README.MD" />
   </Folder>
   <Project Path="SkiaMapper.csproj" />

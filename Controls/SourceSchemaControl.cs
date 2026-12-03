@@ -35,7 +35,7 @@ namespace SkiaMapper.Controls {
         public SchemaNode? SourceRoot {
             get => _sourceRoot;
             set {
-                _sourceRoot = value;
+                //_sourceRoot = value;
                 _sourceNodeYCache.Clear();
                 Invalidate();
             }

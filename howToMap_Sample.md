@@ -1,0 +1,40 @@
+﻿# Mapping `InstitutionalClaim5010.txt.pdf` to `X223-837-institutional-claim.xml` in SkiaMapper
+
+## 1. Load the Source PDF & Destination Schema
+1. **Source Document (Left Panel):** Click the **`...`** button in the header and select `C:\EDI\TestCases\InstitutionalClaim5010.txt.pdf`.
+2. **Destination Document (Right Panel):** Click the **`...`** button in the header and select `C:\ASC X12\005010\Technical Reports\Type 3\Finals\Examples\005010X223 Health Care Claim Institutional\X223-837-institutional-claim.xml`.
+   - The right panel header will display `Destination Document: X223-837-institutional-claim.xml`.
+
+## 2. Navigate & Zoom the PDF (Optional)
+- **Switch Pages:** Use the **`<`** and **`>`** buttons in the left footer bar.
+- **Zoom:** Scroll with the **Mouse Wheel** or click **`-` / `+`** in the footer (`100%`–`400%`). Click the **`%`** button to reset to `100%`.
+- **Pan:** **Middle-Mouse drag** (or scroll vertically when zoomed in).
+
+## 3. Mark Single PDF Input Fields
+1. **Click and drag** a rectangle over any single-value box on the PDF (e.g., Patient Name, Claim ID, Total Charges, `ISA01`).
+2. **Right-click** the marked rectangle and select **Rename Input Field...** to give it a descriptive name.
+   - **Tip:** Click a field's label pill to toggle its alignment between left and right if it overlaps nearby fields.
+   - **Tip:** Right-click and choose **Copy Extracted Text** to verify the text extracted from that region.
+
+## 4. Mark Repeating Service Lines (Loop + Child Fields)
+For repeating rows (such as institutional claim service lines):
+1. **Mark the outer table area:** Click and drag a rectangle covering all rows of the repeating table.
+2. **Enable loop mode:** Right-click the outer rectangle and select **Toggle Repeating Loop (Iterations)** (it will display a purple dashed border and `[Loop]`).
+3. **Mark child column fields inside the loop:**
+   - Right-click the loop box and select **Add Child Field Inside** (or click and drag inside the loop box away from its right-edge port circle, or hold `Alt` while dragging).
+   - Draw a rectangle for each column (e.g., `RevCode`, `HCPCS`, `ServiceDate`, `Units`, `LineCharge`) across a row and rename each child field.
+   - SkiaMapper automatically groups the parent box into `<Row Index="1">`, `<Row Index="2">`, etc., and slices each row by the child column spans.
+
+## 5. Map Fields to `X223-837-institutional-claim.xml`
+1. In the **Destination Document** tree (right), expand the target hierarchy (e.g., `Interchange` -> `FunctionGroup` -> `Transaction` -> `Loop [1000A]`, `Loop [2300]`, `Loop [2400]`).
+2. **Direct Mapping:** Drag from a PDF field's **right-edge port circle** across the center canvas and drop it onto the target XML element or attribute in the right panel.
+   - For child fields inside a `[Loop]`, drop them onto the elements inside the corresponding destination `Loop [...]` (e.g., `Loop [2400]/SV2/SV202`). `XsltMapGenerator` automatically wraps that `Loop` in `<xsl:for-each>` over the PDF rows.
+3. **With Functoids (Optional):** Drag a functoid from the **Functoid Toolbox** onto the center canvas, connect the PDF field port to the functoid's input port, and connect the functoid's output port to the destination XML node.
+
+## 6. Execute & Verify Output
+1. In the **Functoid Toolbox**, check **Show Output** if you want to preview the transformed XML immediately, then click **Execute**.
+2. SkiaMapper will:
+   - Extract all marked PDF fields and loop rows into XML.
+   - Generate `CanvasMapExport.xslt` (showing the active `.xslt` name in the `MainForm` title bar).
+   - Execute the transformation, write `POoutput.xml`, and open it in the non-modal **Transformed output** viewer.
+3. Click **Save** in the toolbox to save the `.xslt` mapping project (your active workspace, splitter widths, and PDF zoom/pan state are also saved automatically when closing the app).
