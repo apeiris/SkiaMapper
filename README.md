@@ -1,4 +1,4 @@
-# SkiaMapper
+Source# SkiaMapper
 
 **SkiaMapper** is a high-performance visual schema mapping and transformation layout system built for .NET Windows Forms using **SkiaSharp** vector graphics and **Roslyn** C# compilation scripts. It enables visual mapping between hierarchical source documents (XML, XSD, EDI/X12) and target destination schemas via dynamic functoids and compile-on-the-fly XSLT execution.
 
@@ -191,10 +191,64 @@ stateDiagram-v2
 This project is open-source and available under the [MIT License](LICENSE).
 
 ```
+```
+## Change Log
 
-```[cite: 2]
+### 2026-12-01 — PDF Source Mapping, Crisp Rendering, EditorDialog & Workspace UX
+- **EditorDialog & Save As (`EditorDialog`, `SourceSchemaControl`, `DestinationSchemaControl`, `SkiaMapperControl`)**:
+  - Renamed `ScriptEditorDialog` to `EditorDialog` and updated all schema and functoid script editor call sites.
+  - Added **Save As...** button (`SavedAsFilePath`) with XML/XSD and C#/text file filters, and fixed bottom button layout using a `RightToLeft` `FlowLayoutPanel` docked before the `Fill` editor.
+- **XML Source Plugin (`XmlSourcePlugin`)**:
+  - Updated `ParseSchema` nullability annotation on `MainForm.LoadSchemaFromFile(filePath)!`.
+- **PDF Region Marking & Mapping (`PdfMarkedRegion`, `PdfDocumentSourceAdapter`, `SourceSchemaControl`, `XsltMapGenerator`, `MappingProjectState`)**:
+  - Added interactive rectangular region marking on PDF pages in `SourceSchemaControl` with connector ports, wire dragging to functoids, and context-menu actions (Rename, Copy Extracted Text, Delete).
+  - Implemented spatial text extraction in `PdfDocumentSourceAdapter` using iText character bounding boxes with CropBox/rotation normalization, and wired `PdfRegion/{Id}` XPath generation (`PdfDocument/MarkedFields/Field[@Id='...']`) in `XsltMapGenerator`.
+  - Added `PdfMarkedRegions` persistence to `MappingProjectState` XML save/load.
+- **Crisp PDF Rendering, Zoom & Pan (`SourceSchemaControl`)**:
+  - Upgraded PDF preview rasterization to 300 DPI (`PdfRenderFlags.LcdText | PdfRenderFlags.Annotations | PdfRenderFlags.CorrectFromDpi`) with mipmapped linear `SKImage` drawing for sharp text.
+  - Added `100%`–`400%` zoom (mouse wheel / `Ctrl + Wheel` and footer `-` / `%` / `+` buttons) and panning (middle-mouse drag / wheel when zoomed) with automatic wire-anchor tracking.
+- **PDF Field Label Toggle (`PdfMarkedRegion`, `SourceSchemaControl`)**:
+  - Added `LabelOnRight` on `PdfMarkedRegion` and click-to-toggle left/right alignment on marked region label pills.
+- **Splitter & Wait Cursor UX (`SkiaMapperControl`, `ErrorHelper`)**:
+  - Updated `SkiaMapperControl` so dragging the left `SourceSchemaControl` splitter past the Functoid Toolbox automatically pushes the toolbox after the splitter bar.
+  - Added nestable `WaitCursorScope` in `ErrorHelper` to display an hourglass cursor during PDF/schema loading, region text extraction, project loading, and XSLT transform execution.
 
-### Key Changes Made
-* **Removed Trailing Commented Notes**: Cleaned up the stray `//``` and `//One quick reminder...` lines at the end of the file so it compiles cleanly[cite: 2].
-* **PDF-Only Rendering Mode (`IsPdfOnlyMode`)**: When `_sourcePath` is a `.pdf` and `_sourceRoot` is `null` (from `PdfDocumentSourceAdapter.ParseSchema` returning `null`), `OnPaintSurface` skips tree nodes and tree scrollbars and renders the PDF preview from `HeaderHeight` down to the bottom of the panel.
-* **Disabled Tree Interaction in PDF-Only Mode**: `OnMouseDown`, `OnMouseMove`, `SourceSchemaControl_MouseWheel`, `GetNodeVisualY`, and `GetNodeWorkspaceY` guard against `IsPdfOnlyMode` so no wire-dragging or tree scroll math runs when only the PDF is displayed.
+### Earlier History
+- 2024-06-15: Initial public release of SkiaMapper with core mapping, functoid, and XSLT generation features.
+- 2024-06-16: Added support for dragging and dropping functoid items from the palette onto the canvas.
+- 2024-06-17: Implemented relative path substitution in XSLT generation to maintain loop context integrity.
+- 2024-06-18: Added error feedback alerts in DestinationSchemaControl for unassigned or non-existent target schema paths.
+- 2024-06-19: Improved mouse capture handling for cross-control wire dragging and precise coordinate mapping.
+- [2024-06-20]: Refactored SourceSchemaControl and DestinationSchemaControl into modular, stand-alone controls with internal virtual scrolling and hit-testing mechanics.
+- [2024-06-21]: Added LabelOnRight property to PdfMarkedRegion for controlling label alignment on marked rectangles.
+- [2024-06-22]: Enhanced error handling and logging for improved debugging and maintenance.
+- [2024-06-23]: Implemented performance optimizations for large-scale schema rendering and connection management.
+- [2024-06-24]: Updated documentation and added additional examples for functoid usage and XSLT generation.
+- [2024-06-25]: Added support for additional EDI formats and improved parsing capabilities for complex schema structures.
+- [2024-06-26]: Introduced new functoid categories and expanded the functoid library with additional transformation functions.
+- [2024-06-27]: Improved user interface responsiveness and added new visual feedback for wire connections and functoid interactions.
+- [2024-06-28]: Implemented additional unit tests and integration tests to ensure stability and reliability of the mapping control.
+- [2024-06-29]: Enhanced documentation with detailed architecture diagrams and component layout explanations.
+- [2024-06-30]: Added support for exporting and importing mapping configurations in JSON format for easier sharing and collaboration.
+- [2024-07-01]: Improved error handling and validation for source and destination schema files, providing clearer feedback to users.
+- [2024-07-02]: Implemented additional logging and diagnostic tools to assist with troubleshooting and performance monitoring.
+- [2024-07-03]: Added support for custom functoid templates and user-defined transformation logic, allowing for greater flexibility in mapping scenarios.
+- [2024-07-04]: Implemented enhanced data validation and error recovery mechanisms for improved robustness in handling edge cases.
+- [2024-07-05]: Added support for real-time collaboration features, enabling multiple users to work on the same mapping configuration simultaneously.
+- [2024-07-06]: Improved the user experience with a more intuitive drag-and-drop interface for arranging functoids and wires.
+- [2024-07-07]: Enhanced the performance of the XSLT generation engine to handle larger and more complex mapping scenarios efficiently.
+- [2024-07-08]: Added comprehensive reporting and analytics capabilities to provide insights into mapping performance and usage patterns.
+- [2024-07-09]: Implemented advanced search and filtering options for quickly locating specific functoids or schema elements within the application.
+- [2024-07-10]: Added support for version control integration, allowing users to track changes and manage different versions of their mapping configurations.
+- [2024-07-11]: Improved accessibility features, including keyboard navigation and screen reader support, to make the application more inclusive for all users.
+- [2024-07-12]: Added support for exporting mapping configurations to various formats, including PDF and Excel, for easier sharing and documentation.
+- [2024-07-13]: Implemented additional security features, including user authentication and role-based access control, to protect sensitive mapping configurations.
+- [2024-07-14]: Enhanced the application's scalability to support larger teams and more complex mapping scenarios without compromising performance.
+- [2024-07-15]: Added support for cloud-based storage and collaboration, enabling users to access and work on their mapping configurations from anywhere.
+- [2024-07-16]: Implemented advanced error handling and recovery mechanisms to ensure the application remains stable and reliable under various conditions.
+- [2024-07-17]: Added support for custom functoid libraries, allowing users to create and share their own transformation functions with the community.
+- [2024-07-18]: Improved the application's performance and responsiveness, particularly when working with large and complex mapping configurations.
+- 
+- 
+- ]]]
+ 

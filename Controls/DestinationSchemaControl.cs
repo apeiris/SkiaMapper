@@ -364,8 +364,8 @@ public class DestinationSchemaControl : SKControl {
     private void OpenDestinationViewer() {
         _destinationPath = MainForm.DestinationPath;
         if (!string.IsNullOrEmpty(_destinationPath) && File.Exists(_destinationPath)) {
-            using var viewerForm = new OutputViewerForm(_destinationPath, "Target schema");
-            viewerForm.ShowDialog(this);
+            var viewerForm = new OutputViewerForm(_destinationPath, "Target schema");
+            viewerForm.Show(this.FindForm());
         } else {
             MessageBox.Show("Destination file path is not set or file does not exist.", "File Not Found", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }

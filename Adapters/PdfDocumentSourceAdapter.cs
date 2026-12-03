@@ -90,21 +90,66 @@ namespace SkiaMapper.Adapters {
             IEnumerable<PdfMarkedRegion> regions,
             bool includeDocumentContent = true) {
             var regionList = regions?.Where(r => r != null).ToList() ?? new List<PdfMarkedRegion>();
-            var extractedValues = ExtractTextFromRegions(filePath, regionList);
+            var childrenByParent = regionList
+                .Where(r => r.ParentRegionId.HasValue)
+                .GroupBy(r => r.ParentRegionId!.Value)
+                .ToDictionary(g => g.Key, g => g.ToList());
+
+            var pageCharsCache = CollectCharactersByPage(filePath, regionList);
 
             var rootElement = new XElement("PdfDocument");
             var markedFieldsElement = new XElement("MarkedFields");
 
-            foreach (var region in regionList) {
-                string value = extractedValues.TryGetValue(region.Id, out string? liveText)
-                    ? liveText
-                    : (region.ExtractedText ?? string.Empty);
+            foreach (var region in regionList.Where(r => !r.ParentRegionId.HasValue)) {
+                pageCharsCache.TryGetValue(region.PageNumber, out var pageChars);
+                pageChars ??= new List<VisualChar>();
 
-                markedFieldsElement.Add(new XElement("Field",
-                    new XAttribute("Id", region.Id.ToString()),
-                    new XAttribute("Name", region.Name ?? string.Empty),
-                    new XAttribute("Page", region.PageNumber),
-                    value));
+                bool hasChildren = childrenByParent.TryGetValue(region.Id, out var childRegions) && childRegions.Count > 0;
+                if (region.IsLoop || hasChildren) {
+                    var rows = ExtractVisualLinesInNormalizedRect(pageChars, region);
+                    var loopElem = new XElement("Field",
+                        new XAttribute("Id", region.Id.ToString()),
+                        new XAttribute("Name", region.Name ?? string.Empty),
+                        new XAttribute("Page", region.PageNumber),
+                        new XAttribute("IsLoop", "true"));
+
+                    for (int rowIdx = 0; rowIdx < rows.Count; rowIdx++) {
+                        var rowChars = rows[rowIdx];
+                        var rowElem = new XElement("Row", new XAttribute("Index", rowIdx + 1));
+
+                        if (hasChildren) {
+                            foreach (var child in childRegions!) {
+                                float cLeft = child.NormalizedX;
+                                float cRight = child.NormalizedX + child.NormalizedWidth;
+                                var cellChars = rowChars
+                                    .Where(c => c.VisualX >= cLeft && c.VisualX <= cRight)
+                                    .ToList();
+                                string cellValue = JoinVisualLineChars(cellChars);
+
+                                rowElem.Add(new XElement("Field",
+                                    new XAttribute("Id", child.Id.ToString()),
+                                    new XAttribute("Name", child.Name ?? string.Empty),
+                                    cellValue));
+                            }
+                        } else {
+                            rowElem.Value = JoinVisualLineChars(rowChars);
+                        }
+
+                        loopElem.Add(rowElem);
+                    }
+
+                    markedFieldsElement.Add(loopElem);
+                } else {
+                    string value = pageChars.Count > 0
+                        ? ExtractTextInsideNormalizedRect(pageChars, region)
+                        : (region.ExtractedText ?? string.Empty);
+
+                    markedFieldsElement.Add(new XElement("Field",
+                        new XAttribute("Id", region.Id.ToString()),
+                        new XAttribute("Name", region.Name ?? string.Empty),
+                        new XAttribute("Page", region.PageNumber),
+                        value));
+                }
             }
 
             rootElement.Add(markedFieldsElement);
@@ -126,8 +171,37 @@ namespace SkiaMapper.Adapters {
             return xDoc.ToString();
         }
 
-        private static string ExtractTextInsideNormalizedRect(List<VisualChar> chars, PdfMarkedRegion region) {
-            if (chars.Count == 0) return string.Empty;
+        private static Dictionary<int, List<VisualChar>> CollectCharactersByPage(
+            string filePath,
+            IReadOnlyCollection<PdfMarkedRegion> regions) {
+            var result = new Dictionary<int, List<VisualChar>>();
+            if (regions.Count == 0 || string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath)) {
+                return result;
+            }
+
+            using var pdfReader = new PdfReader(filePath);
+            using var pdfDoc = new PdfDocument(pdfReader);
+            int totalPages = pdfDoc.GetNumberOfPages();
+
+            foreach (int pageNum in regions.Select(r => r.PageNumber).Distinct()) {
+                if (pageNum < 1 || pageNum > totalPages) continue;
+
+                var page = pdfDoc.GetPage(pageNum);
+                var cropBox = page.GetCropBox();
+                int rotation = ((page.GetRotation() % 360) + 360) % 360;
+
+                var collector = new VisualCharacterCollector(cropBox, rotation);
+                var processor = new PdfCanvasProcessor(collector);
+                processor.ProcessPageContent(page);
+                result[pageNum] = collector.Characters;
+            }
+
+            return result;
+        }
+
+        private static List<List<VisualChar>> ExtractVisualLinesInNormalizedRect(List<VisualChar> chars, PdfMarkedRegion region) {
+            var lines = new List<List<VisualChar>>();
+            if (chars.Count == 0) return lines;
 
             float left = region.NormalizedX;
             float right = region.NormalizedX + region.NormalizedWidth;
@@ -139,12 +213,10 @@ namespace SkiaMapper.Adapters {
                             c.VisualY >= top && c.VisualY <= bottom)
                 .ToList();
 
-            if (matched.Count == 0) return string.Empty;
+            if (matched.Count == 0) return lines;
 
-            // Sort top-to-bottom first so we can cluster characters into visual lines
             matched.Sort((a, b) => a.VisualY.CompareTo(b.VisualY));
 
-            var lines = new List<List<VisualChar>>();
             foreach (var ch in matched) {
                 if (lines.Count == 0) {
                     lines.Add(new List<VisualChar> { ch });
@@ -162,27 +234,40 @@ namespace SkiaMapper.Adapters {
                 }
             }
 
+            return lines;
+        }
+
+        private static string JoinVisualLineChars(List<VisualChar> line) {
+            if (line.Count == 0) return string.Empty;
+
+            line.Sort((a, b) => a.VisualX.CompareTo(b.VisualX));
+            var sb = new StringBuilder();
+            VisualChar? prev = null;
+            foreach (var ch in line) {
+                if (prev != null && ch.Text != " " && prev.Text != " ") {
+                    float gap = ch.VisualLeft - prev.VisualRight;
+                    float spaceThreshold = Math.Max(prev.NormalizedSpaceWidth * 0.4f, 0.0035f);
+                    if (gap > spaceThreshold) {
+                        sb.Append(' ');
+                    }
+                }
+                sb.Append(ch.Text);
+                prev = ch;
+            }
+
+            return sb.ToString().Trim();
+        }
+
+        private static string ExtractTextInsideNormalizedRect(List<VisualChar> chars, PdfMarkedRegion region) {
+            var lines = ExtractVisualLinesInNormalizedRect(chars, region);
+            if (lines.Count == 0) return string.Empty;
+
             var sb = new StringBuilder();
             for (int lineIdx = 0; lineIdx < lines.Count; lineIdx++) {
-                var line = lines[lineIdx];
-                line.Sort((a, b) => a.VisualX.CompareTo(b.VisualX));
-
                 if (lineIdx > 0) {
                     sb.AppendLine();
                 }
-
-                VisualChar? prev = null;
-                foreach (var ch in line) {
-                    if (prev != null && ch.Text != " " && prev.Text != " ") {
-                        float gap = ch.VisualLeft - prev.VisualRight;
-                        float spaceThreshold = Math.Max(prev.NormalizedSpaceWidth * 0.4f, 0.0035f);
-                        if (gap > spaceThreshold) {
-                            sb.Append(' ');
-                        }
-                    }
-                    sb.Append(ch.Text);
-                    prev = ch;
-                }
+                sb.Append(JoinVisualLineChars(lines[lineIdx]));
             }
 
             return sb.ToString().Trim();

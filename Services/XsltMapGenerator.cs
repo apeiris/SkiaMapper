@@ -20,13 +20,24 @@ namespace SkiaMapper.Services {
         private readonly ObservableCollection<FunctoidInstance> _activeFunctoids;
         private readonly ObservableCollection<MappingConnection> _connections;
         private readonly Dictionary<Guid, Dictionary<int, string>> _instanceFallbackParameterCache;
+        private readonly Dictionary<Guid, PdfMarkedRegion> _regionsById;
+        private readonly HashSet<Guid> _loopParentIds;
 
         public XsltMapGenerator(
             ObservableCollection<FunctoidInstance> activeFunctoids,
-            ObservableCollection<MappingConnection> connections) {
+            ObservableCollection<MappingConnection> connections,
+            IEnumerable<PdfMarkedRegion>? markedRegions = null) {
             _activeFunctoids = activeFunctoids ?? throw new ArgumentNullException(nameof(activeFunctoids));
             _connections = connections ?? throw new ArgumentNullException(nameof(connections));
             _instanceFallbackParameterCache = new Dictionary<Guid, Dictionary<int, string>>();
+            _regionsById = (markedRegions ?? Enumerable.Empty<PdfMarkedRegion>())
+                .Where(r => r != null)
+                .ToDictionary(r => r.Id, r => r);
+            _loopParentIds = _regionsById.Values
+                .Where(r => r.IsLoop)
+                .Select(r => r.Id)
+                .Concat(_regionsById.Values.Where(r => r.ParentRegionId.HasValue).Select(r => r.ParentRegionId!.Value))
+                .ToHashSet();
         }
 
 
@@ -196,6 +207,8 @@ namespace SkiaMapper.Services {
 
                 string[] segments = path.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
                 var currentNode = rootNode;
+                XsltTreeNode? nearestLoopAncestor = null;
+                XsltTreeNode? parentOfLeaf = null;
                 foreach (var rawSegment in segments) {
                     string segment = rawSegment.Trim();
                     bool isAttr = segment.StartsWith("@");
@@ -203,13 +216,24 @@ namespace SkiaMapper.Services {
                         child = new XsltTreeNode { Name = segment, IsAttribute = isAttr };
                         currentNode.Children[segment] = child;
                     }
+                    parentOfLeaf = currentNode;
                     currentNode = child;
+                    if (!isAttr && segment.Contains("Loop")) {
+                        nearestLoopAncestor = currentNode;
+                    }
                 }
 
                 string sourceExpr = TraceSourceEndpoint(connection.Source, out bool isFunctoidCall);
                 currentNode.ValueExpression = sourceExpr;
 
-                if (path.Contains("Loop") || (connection.Source != null && connection.Source.NodePath != null && connection.Source.NodePath.Contains("Loop"))) {
+                Guid? pdfLoopParentId = FindPdfLoopParentId(connection.Source);
+                if (pdfLoopParentId.HasValue) {
+                    string pdfLoopXPath = $"//PdfDocument/MarkedFields/Field[@Id='{pdfLoopParentId.Value}']/Row";
+                    XsltTreeNode loopTargetNode = nearestLoopAncestor ?? (parentOfLeaf != null && parentOfLeaf != rootNode ? parentOfLeaf : currentNode);
+                    if (string.IsNullOrEmpty(loopTargetNode.LoopSourcePath)) {
+                        loopTargetNode.LoopSourcePath = pdfLoopXPath;
+                    }
+                } else if (path.Contains("Loop") || (connection.Source != null && connection.Source.NodePath != null && connection.Source.NodePath.Contains("Loop"))) {
                     string rawPath = string.Empty;
 
                     if (connection.Source?.Type == ConnectionEndpointType.SourceNode) {
@@ -494,10 +518,45 @@ namespace SkiaMapper.Services {
             return null;
         }
 
+        private Guid? FindPdfLoopParentId(ConnectionEndpoint? source, HashSet<Guid>? visited = null) {
+            if (source == null) return null;
+
+            if (source.Type == ConnectionEndpointType.SourceNode &&
+                PdfMarkedRegion.TryParseRegionId(source.NodePath, out Guid regionId) &&
+                _regionsById.TryGetValue(regionId, out var region)) {
+                if (region.ParentRegionId.HasValue) return region.ParentRegionId.Value;
+                if (_loopParentIds.Contains(regionId)) return regionId;
+                return null;
+            }
+
+            if (source.Type == ConnectionEndpointType.Functoid && source.FunctoidInstanceId.HasValue) {
+                visited ??= new HashSet<Guid>();
+                if (!visited.Add(source.FunctoidInstanceId.Value)) return null;
+
+                var inputs = _connections.Where(c =>
+                    c.Target?.Type == ConnectionEndpointType.Functoid &&
+                    c.Target.FunctoidInstanceId == source.FunctoidInstanceId.Value);
+                foreach (var input in inputs) {
+                    var found = FindPdfLoopParentId(input.Source, visited);
+                    if (found.HasValue) return found;
+                }
+            }
+
+            return null;
+        }
+
         private string ToValidXPath(string rawPath, string? qualifier = null) {
             if (string.IsNullOrEmpty(rawPath)) return string.Empty;
 
             if (PdfMarkedRegion.TryParseRegionId(rawPath, out Guid regionId)) {
+                if (_regionsById.TryGetValue(regionId, out var region)) {
+                    if (region.ParentRegionId.HasValue) {
+                        return $"PdfDocument/MarkedFields/Field[@Id='{region.ParentRegionId.Value}']/Row/Field[@Id='{regionId}']";
+                    }
+                    if (_loopParentIds.Contains(regionId)) {
+                        return $"PdfDocument/MarkedFields/Field[@Id='{regionId}']/Row";
+                    }
+                }
                 return $"PdfDocument/MarkedFields/Field[@Id='{regionId}']";
             }
 

@@ -288,7 +288,10 @@ public class SkiaMapperControl : SKControl {
     private void BtnExecuteTransform_Click(object? sender, EventArgs e) {
         try {
             using (new WaitCursorScope()) {
-                var generator = new SkiaMapper.Services.XsltMapGenerator(this.ActiveFunctoids, this.Connections);
+                var generator = new SkiaMapper.Services.XsltMapGenerator(
+                    this.ActiveFunctoids,
+                    this.Connections,
+                    this.SourcePanelControl?.MarkedRegions);
                 generator.GenerateAndSaveMap();
 
                 var xslt = new XslCompiledTransform();
@@ -325,8 +328,8 @@ public class SkiaMapperControl : SKControl {
 
             if (showOutputChecked) {
                 try {
-                    using var viewerForm = new SkiaMapper.Forms.OutputViewerForm("POoutput.xml", "Transformed output");
-                    viewerForm.ShowDialog(this);
+                    var viewerForm = new SkiaMapper.Forms.OutputViewerForm("POoutput.xml", "Transformed output");
+                    viewerForm.Show(this.FindForm());
                 } catch (Exception ex) {
                     System.Diagnostics.Debug.WriteLine($"Failed to open output viewer form: {ex.Message}");
                 }
@@ -1040,8 +1043,8 @@ public class SkiaMapperControl : SKControl {
 
                 if (destinationFileViewRect.Contains(e.X, e.Y)) {
                     if (!string.IsNullOrEmpty(MainForm.DestinationPath) && File.Exists(MainForm.DestinationPath)) {
-                        using var viewerForm = new SkiaMapper.Forms.OutputViewerForm(MainForm.DestinationPath, "Target schema");
-                        viewerForm.Show(this);
+                        var viewerForm = new SkiaMapper.Forms.OutputViewerForm(MainForm.DestinationPath, "Target schema");
+                        viewerForm.Show(this.FindForm());
                     }
                     return;
                 }

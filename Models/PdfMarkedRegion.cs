@@ -25,6 +25,16 @@ namespace SkiaMapper.Models {
         /// </summary>
         public bool LabelOnRight { get; set; } = false;
 
+        /// <summary>
+        /// When true, this region acts as a repeating row container (loop) for child fields marked inside it.
+        /// </summary>
+        public bool IsLoop { get; set; } = false;
+
+        /// <summary>
+        /// Optional parent loop region ID when this field is marked inside a repeating loop region.
+        /// </summary>
+        public Guid? ParentRegionId { get; set; }
+
         public string ToNodePath() => $"{NodePathPrefix}{Id}";
 
         public static bool TryParseRegionId(string? nodePath, out Guid regionId) {

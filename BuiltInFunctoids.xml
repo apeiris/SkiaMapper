@@ -50,8 +50,8 @@
 		<MethodNameFormat>"{0}"</MethodNameFormat>
 		<ScriptTemplate>
 			<![CDATA[
-      public string StringConstant(string constantValue) {
-          return constantValue ?? string.Empty;
+      public string StringConstant() {
+          return "";
       }
       ]]>
 		</ScriptTemplate>

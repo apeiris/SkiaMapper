@@ -92,6 +92,7 @@ namespace SkiaMapper.Controls {
         private string? _draggingNodePath;
         private Guid? _selectedRegionId;
         private Guid? _contextRegionId;
+        private Guid? _drawingParentRegionId;
         private bool _isDrawingRegion = false;
         private SKPoint _regionDrawStart;
         private SKPoint _regionDrawCurrent;
@@ -166,6 +167,22 @@ namespace SkiaMapper.Controls {
             var renameItem = new ToolStripMenuItem("Rename Input Field...");
             renameItem.Click += (s, e) => RenameContextRegion();
             _regionContextMenu.Items.Add(renameItem);
+
+            var toggleLoopItem = new ToolStripMenuItem("Toggle Repeating Loop (Iterations)");
+            toggleLoopItem.Click += (s, e) => ToggleContextRegionLoop();
+            _regionContextMenu.Items.Add(toggleLoopItem);
+
+            var addChildItem = new ToolStripMenuItem("Add Child Field Inside");
+            addChildItem.Click += (s, e) => {
+                if (!_contextRegionId.HasValue) return;
+                var parent = _markedRegions.FirstOrDefault(r => r.Id == _contextRegionId.Value);
+                if (parent == null) return;
+                parent.IsLoop = true;
+                _drawingParentRegionId = parent.Id;
+                MarkedRegionsChanged?.Invoke(this, EventArgs.Empty);
+                Invalidate();
+            };
+            _regionContextMenu.Items.Add(addChildItem);
 
             var copyTextItem = new ToolStripMenuItem("Copy Extracted Text");
             copyTextItem.Click += (s, e) => {
@@ -464,8 +481,14 @@ namespace SkiaMapper.Controls {
             return new SKRect(left, top, right, bottom);
         }
 
+        private string GetRegionDisplayLabel(PdfMarkedRegion region) {
+            string baseName = string.IsNullOrWhiteSpace(region.Name) ? "Field" : region.Name;
+            bool isLoop = region.IsLoop || _markedRegions.Any(r => r.ParentRegionId == region.Id);
+            return isLoop ? $"{baseName} [Loop]" : baseName;
+        }
+
         private SKRect GetRegionLabelPillRect(PdfMarkedRegion region, SKRect rect) {
-            string labelText = string.IsNullOrWhiteSpace(region.Name) ? "Field" : region.Name;
+            string labelText = GetRegionDisplayLabel(region);
             float textWidth = _regionLabelFont.MeasureText(labelText);
             float pillW = textWidth + 10f;
             float pillH = 15f;
@@ -494,26 +517,50 @@ namespace SkiaMapper.Controls {
             return null;
         }
 
+        private bool IsPointOnRegionPort(PdfMarkedRegion region, float x, float y) {
+            SKRect rect = GetRegionScreenRect(region);
+            if (rect.Width <= 0 || rect.Height <= 0) return false;
+            float dx = x - rect.Right;
+            float dy = y - rect.MidY;
+            return (dx * dx) + (dy * dy) <= 100f; // within 10px of port center
+        }
+
         private PdfMarkedRegion? HitTestMarkedRegion(float x, float y) {
             int currentPageNum = _pdfPreviewPageIndex + 1;
-            for (int i = _markedRegions.Count - 1; i >= 0; i--) {
-                var region = _markedRegions[i];
-                if (region.PageNumber != currentPageNum) continue;
 
-                SKRect rect = GetRegionScreenRect(region);
-                // Allow clicking anywhere inside the box or its protruding right-edge port circle
-                SKRect expandedHit = new SKRect(rect.Left - 2f, rect.Top - 2f, rect.Right + 10f, rect.Bottom + 2f);
-                if (expandedHit.Contains(x, y)) {
-                    return region;
+            // Check child regions first so nested fields inside a loop are hit-tested before the parent loop box
+            for (int pass = 0; pass < 2; pass++) {
+                bool wantChildren = (pass == 0);
+                for (int i = _markedRegions.Count - 1; i >= 0; i--) {
+                    var region = _markedRegions[i];
+                    if (region.PageNumber != currentPageNum) continue;
+                    if (region.ParentRegionId.HasValue != wantChildren) continue;
+
+                    SKRect rect = GetRegionScreenRect(region);
+                    // Allow clicking anywhere inside the box or its protruding right-edge port circle
+                    SKRect expandedHit = new SKRect(rect.Left - 2f, rect.Top - 2f, rect.Right + 10f, rect.Bottom + 2f);
+                    if (expandedHit.Contains(x, y)) {
+                        return region;
+                    }
                 }
             }
             return null;
         }
 
         private SKPoint ClampToPdfPage(SKPoint pt) {
-            if (_pdfRenderedPageRect.IsEmpty) return pt;
-            float cx = Math.Clamp(pt.X, _pdfRenderedPageRect.Left, _pdfRenderedPageRect.Right);
-            float cy = Math.Clamp(pt.Y, _pdfRenderedPageRect.Top, _pdfRenderedPageRect.Bottom);
+            SKRect bounds = _pdfRenderedPageRect;
+            if (_drawingParentRegionId.HasValue) {
+                var parent = _markedRegions.FirstOrDefault(r => r.Id == _drawingParentRegionId.Value);
+                if (parent != null) {
+                    SKRect parentRect = GetRegionScreenRect(parent);
+                    if (!parentRect.IsEmpty) {
+                        bounds = parentRect;
+                    }
+                }
+            }
+            if (bounds.IsEmpty) return pt;
+            float cx = Math.Clamp(pt.X, bounds.Left, bounds.Right);
+            float cy = Math.Clamp(pt.Y, bounds.Top, bounds.Bottom);
             return new SKPoint(cx, cy);
         }
 
@@ -537,6 +584,7 @@ namespace SkiaMapper.Controls {
             float viewableHeight = GetTreeViewableHeight(Height);
             if (maxSourceContentHeight <= viewableHeight) {
                 sourceVirtualScrollY = 0f;
+                _drawingParentRegionId = null;
                 Invalidate();
                 return;
             }
@@ -722,7 +770,8 @@ namespace SkiaMapper.Controls {
         private void DrawMarkedRegionsOverlay(SKCanvas canvas, int controlWidth) {
             int currentPageNum = _pdfPreviewPageIndex + 1;
 
-            foreach (var region in _markedRegions) {
+            // Draw top-level / loop regions first, then nested child regions on top
+            foreach (var region in _markedRegions.OrderBy(r => r.ParentRegionId.HasValue ? 1 : 0)) {
                 if (region.PageNumber != currentPageNum) continue;
 
                 SKRect rect = GetRegionScreenRect(region);
@@ -732,23 +781,29 @@ namespace SkiaMapper.Controls {
                 bool isConnected = _connectedNodePaths.Contains(nodePath);
                 bool isDragging = string.Equals(_draggingNodePath, nodePath, StringComparison.OrdinalIgnoreCase);
                 bool isSelected = _selectedRegionId == region.Id;
+                bool isLoop = region.IsLoop || _markedRegions.Any(r => r.ParentRegionId == region.Id);
 
-                SKColor fillColor = isConnected
-                    ? new SKColor(46, 204, 113, 45)
-                    : new SKColor(52, 152, 219, 45);
+                SKColor fillColor = isLoop
+                    ? new SKColor(142, 68, 173, 28)
+                    : isConnected
+                        ? new SKColor(46, 204, 113, 45)
+                        : new SKColor(52, 152, 219, 45);
                 SKColor strokeColor = isDragging
                     ? SKColors.Orange
                     : isSelected
                         ? new SKColor(230, 126, 34)
-                        : isConnected
-                            ? new SKColor(39, 174, 96)
-                            : new SKColor(41, 128, 185);
+                        : isLoop
+                            ? new SKColor(142, 68, 173)
+                            : isConnected
+                                ? new SKColor(39, 174, 96)
+                                : new SKColor(41, 128, 185);
 
                 using var fillPaint = new SKPaint { Color = fillColor, Style = SKPaintStyle.Fill, IsAntialias = true };
                 using var borderPaint = new SKPaint {
                     Color = strokeColor,
                     Style = SKPaintStyle.Stroke,
                     StrokeWidth = (isSelected || isDragging) ? 2f : 1.5f,
+                    PathEffect = isLoop ? SKPathEffect.CreateDash(new[] { 6f, 3f }, 0) : null,
                     IsAntialias = true
                 };
 
@@ -756,7 +811,7 @@ namespace SkiaMapper.Controls {
                 canvas.DrawRect(rect, borderPaint);
 
                 // Label pill positioned just above the top-left or top-right of the marked rectangle
-                string labelText = string.IsNullOrWhiteSpace(region.Name) ? "Field" : region.Name;
+                string labelText = GetRegionDisplayLabel(region);
                 SKRect pillRect = GetRegionLabelPillRect(region, rect);
 
                 using var pillBg = new SKPaint { Color = strokeColor, Style = SKPaintStyle.Fill, IsAntialias = true };
@@ -1032,11 +1087,38 @@ namespace SkiaMapper.Controls {
                 hitLabelRegion.LabelOnRight = !hitLabelRegion.LabelOnRight;
                 _selectedRegionId = hitLabelRegion.Id;
                 MarkedRegionsChanged?.Invoke(this, EventArgs.Empty);
+                _drawingParentRegionId = null;
                 Invalidate();
                 return;
             }
 
             if (hitRegion != null) {
+                bool startChildDraw = false;
+                if (!IsPointOnRegionPort(hitRegion, e.X, e.Y)) {
+                    bool altHeld = (ModifierKeys & Keys.Alt) == Keys.Alt;
+                    if (_drawingParentRegionId.HasValue) {
+                        startChildDraw = true;
+                    } else if (hitRegion.IsLoop && !hitRegion.ParentRegionId.HasValue) {
+                        _drawingParentRegionId = hitRegion.Id;
+                        startChildDraw = true;
+                    } else if (altHeld && !hitRegion.ParentRegionId.HasValue) {
+                        hitRegion.IsLoop = true;
+                        _drawingParentRegionId = hitRegion.Id;
+                        MarkedRegionsChanged?.Invoke(this, EventArgs.Empty);
+                        startChildDraw = true;
+                    }
+                }
+
+                if (startChildDraw) {
+                    _selectedRegionId = hitRegion.Id;
+                    _isDrawingRegion = true;
+                    _regionDrawStart = ClampToPdfPage(new SKPoint(e.X, e.Y));
+                    _regionDrawCurrent = _regionDrawStart;
+                    Capture = true;
+                    Invalidate();
+                    return;
+                }
+
                 _selectedRegionId = hitRegion.Id;
                 string nodePath = hitRegion.ToNodePath();
                 _draggingNodePath = nodePath;
@@ -1044,11 +1126,13 @@ namespace SkiaMapper.Controls {
 
                 NodeDragStarted?.Invoke(this, (nodePath, new SKPoint(Width, rect.MidY)));
                 if (this.Parent != null) this.Parent.Capture = true;
+                _drawingParentRegionId = null;
                 Invalidate();
                 return;
             }
 
             if (_pdfRenderedPageRect.Contains(e.X, e.Y)) {
+                _drawingParentRegionId = null;
                 _selectedRegionId = null;
                 _isDrawingRegion = true;
                 _regionDrawStart = ClampToPdfPage(new SKPoint(e.X, e.Y));
@@ -1134,11 +1218,19 @@ namespace SkiaMapper.Controls {
                         Id = Guid.NewGuid(),
                         Name = GenerateUniqueFieldName(),
                         PageNumber = _pdfPreviewPageIndex + 1,
+                        ParentRegionId = _drawingParentRegionId,
                         NormalizedX = Math.Clamp((left - _pdfRenderedPageRect.Left) / _pdfRenderedPageRect.Width, 0f, 1f),
                         NormalizedY = Math.Clamp((top - _pdfRenderedPageRect.Top) / _pdfRenderedPageRect.Height, 0f, 1f),
                         NormalizedWidth = Math.Clamp(width / _pdfRenderedPageRect.Width, 0f, 1f),
                         NormalizedHeight = Math.Clamp(height / _pdfRenderedPageRect.Height, 0f, 1f)
                     };
+
+                    if (_drawingParentRegionId.HasValue) {
+                        var parent = _markedRegions.FirstOrDefault(r => r.Id == _drawingParentRegionId.Value);
+                        if (parent != null) {
+                            parent.IsLoop = true;
+                        }
+                    }
 
                     using (new WaitCursorScope()) {
                         try {
@@ -1159,6 +1251,7 @@ namespace SkiaMapper.Controls {
                         nameof(OnMouseUp));
                 }
 
+                _drawingParentRegionId = null;
                 Invalidate();
                 return;
             }
@@ -1185,9 +1278,28 @@ namespace SkiaMapper.Controls {
             return $"Field_{index}";
         }
 
+        private void ToggleContextRegionLoop() {
+            if (!_contextRegionId.HasValue) return;
+            var region = _markedRegions.FirstOrDefault(r => r.Id == _contextRegionId.Value);
+            if (region == null || region.ParentRegionId.HasValue) return;
+
+            region.IsLoop = !region.IsLoop;
+            MarkedRegionsChanged?.Invoke(this, EventArgs.Empty);
+            Invalidate();
+            this.Parent?.Invalidate();
+        }
+
         private void RemoveMarkedRegion(Guid regionId) {
             var region = _markedRegions.FirstOrDefault(r => r.Id == regionId);
             if (region == null) return;
+
+            var childRegions = _markedRegions.Where(r => r.ParentRegionId == regionId).ToList();
+            foreach (var child in childRegions) {
+                _markedRegions.Remove(child);
+                if (_selectedRegionId == child.Id) _selectedRegionId = null;
+                if (_contextRegionId == child.Id) _contextRegionId = null;
+                MarkedRegionRemoved?.Invoke(this, child);
+            }
 
             _markedRegions.Remove(region);
             if (_selectedRegionId == regionId) _selectedRegionId = null;
@@ -1286,8 +1398,8 @@ namespace SkiaMapper.Controls {
 
         private void OpenSourceViewer() {
             if (!string.IsNullOrEmpty(_sourcePath) && File.Exists(_sourcePath)) {
-                using var viewerForm = new OutputViewerForm(_sourcePath, "Input schema");
-                viewerForm.ShowDialog(this);
+                var viewerForm = new OutputViewerForm(_sourcePath, "Input schema");
+                viewerForm.Show(this.FindForm());
             } else {
                 MessageBox.Show("Source file path is not set or file does not exist.", "File Not Found", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }

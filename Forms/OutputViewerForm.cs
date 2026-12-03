@@ -6,8 +6,8 @@ namespace SkiaMapper.Forms {
     public class OutputViewerForm : Form {
         private WebBrowser webBrowser;
 
-        public OutputViewerForm(string filePath,string title) {
-            Text = "Schema Viewer";
+        public OutputViewerForm(string filePath, string title) {
+            Text = string.IsNullOrWhiteSpace(title) ? "Schema Viewer" : title;
             Width = 800;
             Height = 600;
             StartPosition = FormStartPosition.CenterParent;
