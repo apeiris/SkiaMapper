@@ -431,7 +431,7 @@ namespace SkiaMapper.Services {
             if (source.Type == ConnectionEndpointType.Functoid && source.FunctoidInstanceId.HasValue) {
                 isFunctoidCall = true;
                 var targetFunctoid = _activeFunctoids.FirstOrDefault(f => f.Id == source.FunctoidInstanceId.Value);
-                if (targetFunctoid == null) return "\"\"";
+                if (targetFunctoid == null) return "''";
 
                 var inputConnections = _connections
                     .Where(c => c.Target != null &&
@@ -471,8 +471,10 @@ namespace SkiaMapper.Services {
                             argumentExpressions.Add(assignedDefaultLiteral);
                         } else if (targetFunctoid.CustomMethodName == "StringLeft" && slotIndex == 1) {
                             argumentExpressions.Add("5");
+                        } else if (IsNumericParameterSlot(targetFunctoid.CustomScriptBody ?? targetFunctoid.Definition?.ScriptTemplate, slotIndex)) {
+                            argumentExpressions.Add("0");
                         } else {
-                            argumentExpressions.Add("\"\"");
+                            argumentExpressions.Add("''");
                         }
                     }
                 }
@@ -543,6 +545,19 @@ namespace SkiaMapper.Services {
             }
 
             return null;
+        }
+
+        private static bool IsNumericParameterSlot(string? scriptBody, int slotIndex) {
+            if (string.IsNullOrWhiteSpace(scriptBody) || slotIndex < 0) return false;
+            try {
+                var tree = CSharpSyntaxTree.ParseText($"class __FunctoidHost {{\n{scriptBody}\n}}");
+                var method = tree.GetRoot().DescendantNodes().OfType<MethodDeclarationSyntax>().FirstOrDefault();
+                if (method == null || slotIndex >= method.ParameterList.Parameters.Count) return false;
+                string typeName = method.ParameterList.Parameters[slotIndex].Type?.ToString().Trim().TrimEnd('?') ?? string.Empty;
+                return typeName is "int" or "Int32" or "long" or "Int64" or "double" or "Double" or "float" or "Single" or "decimal" or "Decimal";
+            } catch {
+                return false;
+            }
         }
 
         private string ToValidXPath(string rawPath, string? qualifier = null) {

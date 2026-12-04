@@ -34,7 +34,32 @@
       ]]>
 		</ScriptTemplate>
 	</Functoid>
+	<Functoid name="String Split" catId="1" Id="112" >
+		<MethodNameFormat>{0}.SplitPart({1}, {2},{3})</MethodNameFormat>
+		<ScriptTemplate>
+			<![CDATA[
+     public string SplitPart(string? input, string delimiter = ",", int index = 0)
+        {
+            if (string.IsNullOrEmpty(input))
+            {
+                return string.Empty;
+            }
 
+            string sep = string.IsNullOrEmpty(delimiter) ? "," : delimiter;
+            string[] parts = input.Split(new[] { sep }, StringSplitOptions.None);
+
+            if (index < 0 || index >= parts.Length)
+            {
+                return string.Empty;
+            }
+
+            return parts[index].Trim();
+        }
+      ]]>
+		</ScriptTemplate>
+	</Functoid>
+
+	
 	<Functoid name="Trim" catId="1" Id="120" >
 		<MethodNameFormat>{0}?.Trim()</MethodNameFormat>
 		<ScriptTemplate>
