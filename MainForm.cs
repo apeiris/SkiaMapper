@@ -157,7 +157,10 @@ namespace SkiaMapper {
             EnsureSpecimenFilesExist(defaultSource, defaultDest);
             LoadBuiltInFunctoids();
 
-            if (mapperControl.LoadWorkspaceFromFile(WorkspaceStateFilePath)) {
+            if (mapperControl.LoadWorkspaceFromFile(WorkspaceStateFilePath, out var loadedState)) {
+                if (loadedState != null) {
+                    ApplyWindowLayout(loadedState);
+                }
                 RepositorySourcePath = SourcePath;
                 RepositoryDestinationPath = DestinationPath;
                 if (string.IsNullOrEmpty(XsltPath)) XsltPath = defaultXslt;
@@ -192,6 +195,28 @@ namespace SkiaMapper {
             }
         }
 
+        private void ApplyWindowLayout(MappingProjectState state) {
+            if (state.WindowWidth > 100 && state.WindowHeight > 100) {
+                var bounds = new Rectangle(state.WindowLeft, state.WindowTop, state.WindowWidth, state.WindowHeight);
+                if (Array.Exists(Screen.AllScreens, s => s.WorkingArea.IntersectsWith(bounds))) {
+                    StartPosition = FormStartPosition.Manual;
+                    Bounds = bounds;
+                }
+            }
+
+            if (state.WindowState == (int)FormWindowState.Maximized) {
+                WindowState = FormWindowState.Maximized;
+            }
+
+            if (state.BottomLogHeight >= 60 && panelBottomLog != null) {
+                panelBottomLog.Height = state.BottomLogHeight;
+            }
+
+            if (tcMain != null && state.ActiveTabIndex >= 0 && state.ActiveTabIndex < tcMain.TabCount) {
+                tcMain.SelectedIndex = state.ActiveTabIndex;
+            }
+        }
+
         protected override void OnFormClosing(FormClosingEventArgs e) {
             base.OnFormClosing(e);
             if (LicenseManager.UsageMode == LicenseUsageMode.Designtime || DesignMode) {
@@ -199,7 +224,18 @@ namespace SkiaMapper {
             }
 
             try {
-                mapperControl?.SaveWorkspaceToFile(WorkspaceStateFilePath);
+                if (mapperControl != null) {
+                    var state = mapperControl.BuildProjectState();
+                    var bounds = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+                    state.WindowLeft = bounds.Left;
+                    state.WindowTop = bounds.Top;
+                    state.WindowWidth = bounds.Width;
+                    state.WindowHeight = bounds.Height;
+                    state.WindowState = (int)(WindowState == FormWindowState.Minimized ? FormWindowState.Normal : WindowState);
+                    state.BottomLogHeight = panelBottomLog?.Height ?? 0;
+                    state.ActiveTabIndex = tcMain?.SelectedIndex ?? 0;
+                    mapperControl.SaveProjectState(state, WorkspaceStateFilePath);
+                }
             } catch (Exception ex) {
                 AppendLog($"Failed to save workspace on exit: {ex.Message}", "WARN");
             }

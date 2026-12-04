@@ -52,6 +52,14 @@ namespace SkiaMapper.Controls {
         }
 
         private float sourceVirtualScrollY = 0f;
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        public float VirtualScrollY {
+            get => sourceVirtualScrollY;
+            set {
+                sourceVirtualScrollY = Math.Min(0f, value);
+                Invalidate();
+            }
+        }
         private float maxSourceContentHeight = 0f;
         private bool isDraggingSourceScrollbar = false;
         private float scrollbarDragStartY = 0f;

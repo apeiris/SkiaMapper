@@ -44,6 +44,14 @@ public class DestinationSchemaControl : SKControl {
     }
 
     private float destinationVirtualScrollY = 0f;
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public float VirtualScrollY {
+        get => destinationVirtualScrollY;
+        set {
+            destinationVirtualScrollY = Math.Min(0f, value);
+            Invalidate();
+        }
+    }
     private float maxDestinationContentHeight = 0f;
     private bool isDraggingDestinationScrollbar = false;
     private float scrollbarDragStartY = 0f;

@@ -1581,13 +1581,8 @@ public class SkiaMapperControl : SKControl {
         return $"Transform_{functoidName.Replace(" ", "")}_{functoidId}";
     }
 
-    public void SaveWorkspaceToFile(string filePath) {
-        string? dir = Path.GetDirectoryName(filePath);
-        if (!string.IsNullOrWhiteSpace(dir)) {
-            Directory.CreateDirectory(dir);
-        }
-
-        var state = new MappingProjectState {
+    public MappingProjectState BuildProjectState() {
+        return new MappingProjectState {
             SourceSchemaPath = MainForm.SourcePath,
             DestinationSchemaPath = MainForm.DestinationPath,
             XsltPath = MainForm.XsltPath,
@@ -1602,28 +1597,53 @@ public class SkiaMapperControl : SKControl {
             PdfPageIndex = this.SourcePanelControl?.PdfPageIndex ?? 0,
             PdfZoom = this.SourcePanelControl?.PdfZoom ?? 1.0f,
             PdfPanX = this.SourcePanelControl?.PdfPanX ?? 0f,
-            PdfPanY = this.SourcePanelControl?.PdfPanY ?? 0f
+            PdfPanY = this.SourcePanelControl?.PdfPanY ?? 0f,
+            ShowOutputChecked = this.showOutputChecked,
+            SourceScrollY = this.SourcePanelControl?.VirtualScrollY ?? 0f,
+            DestinationScrollY = this.DestinationPanelControl?.VirtualScrollY ?? 0f
         };
+    }
+
+    public void SaveWorkspaceToFile(string filePath) {
+        SaveProjectState(BuildProjectState(), filePath);
+    }
+
+    public void SaveProjectState(MappingProjectState state, string filePath) {
+        string? dir = Path.GetDirectoryName(filePath);
+        if (!string.IsNullOrWhiteSpace(dir)) {
+            Directory.CreateDirectory(dir);
+        }
 
         var serializer = new XmlSerializer(typeof(MappingProjectState));
         using var writer = new StreamWriter(filePath);
         serializer.Serialize(writer, state);
-        MainForm.LogSink?.Invoke($"Saved workspace file: {filePath}", "INFO", nameof(SaveWorkspaceToFile));
+        MainForm.LogSink?.Invoke($"Saved workspace file: {filePath}", "INFO", nameof(SaveProjectState));
     }
 
     public bool LoadWorkspaceFromFile(string filePath) {
+        return LoadWorkspaceFromFile(filePath, out _);
+    }
+
+    public bool LoadWorkspaceFromFile(string filePath, out MappingProjectState? loadedState) {
+        loadedState = null;
         if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath)) return false;
         string xmlContent = File.ReadAllText(filePath);
         MainForm.LogSink?.Invoke($"Loaded workspace file: {filePath}", "INFO", nameof(LoadWorkspaceFromFile));
-        return LoadConfiguration(xmlContent);
+        return LoadConfiguration(xmlContent, out loadedState);
     }
 
     public bool LoadConfiguration(string xmlContent) {
+        return LoadConfiguration(xmlContent, out _);
+    }
+
+    public bool LoadConfiguration(string xmlContent, out MappingProjectState? loadedState) {
+        loadedState = null;
         using var waitCursor = new WaitCursorScope();
         try {
             using var reader = new StringReader(xmlContent);
             var serializer = new XmlSerializer(typeof(MappingProjectState));
             if (serializer.Deserialize(reader) is MappingProjectState state) {
+                loadedState = state;
                 if (state.LeftTreeWidth >= 150f) {
                     leftTreeWidth = state.LeftTreeWidth;
                 }
@@ -1636,6 +1656,7 @@ public class SkiaMapperControl : SKControl {
                     paletteBounds = new SKRect(state.PaletteLeft, state.PaletteTop, state.PaletteLeft + pw, state.PaletteTop + ph);
                 }
                 isPaletteExpanded = state.IsPaletteExpanded;
+                showOutputChecked = state.ShowOutputChecked;
                 PerformLayout();
 
                 if (!string.IsNullOrWhiteSpace(state.SourceSchemaPath) && File.Exists(state.SourceSchemaPath)) {
@@ -1672,6 +1693,13 @@ public class SkiaMapperControl : SKControl {
                 if (!string.IsNullOrWhiteSpace(state.SourceSchemaPath) &&
                     state.SourceSchemaPath.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase)) {
                     SourcePanelControl.RestorePdfViewState(state.PdfPageIndex, state.PdfZoom, state.PdfPanX, state.PdfPanY);
+                }
+
+                if (SourcePanelControl != null) {
+                    SourcePanelControl.VirtualScrollY = state.SourceScrollY;
+                }
+                if (DestinationPanelControl != null) {
+                    DestinationPanelControl.VirtualScrollY = state.DestinationScrollY;
                 }
 
                 Connections.Clear();

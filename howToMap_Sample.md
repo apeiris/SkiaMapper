@@ -104,3 +104,49 @@ In `X223-837-institutional-claim.xml`, these fields map under:
      ```
 
 4. Click **Execute** in the Functoid Toolbox to verify the generated `<Loop LoopId="2010AA">` output in `POoutput.xml`.
+
+
+## 8. Example: Mapping Box 31 (Occurrence Code & Date) to `Loop [2300] / HI`
+On a UB-04 Institutional Claim (`InstitutionalClaim5010.txt.pdf`), **Box 31** (**Occurrence Code & Date**, rows `31a` and `31b`) maps under **`Loop [2300]` -> `HI` (Occurrence Information)** in `X223-837-institutional-claim.xml`.
+
+### 1. Mark Box 31 Fields on the PDF
+Zoom into **Box 31** and draw rectangles for:
+- `Box31a_Code` (the 2-character occurrence code on line `a`)
+- `Box31a_Date` (the date on line `a`)
+- `Box31b_Code` (if present on line `b`)
+- `Box31b_Date` (if present on line `b`)
+
+*(If `Box31a` is marked as a single box containing `"A1 11/11/1926"`, use **String Split** with delimiter `" "` and index `0` for Code, `1` for Date.)*
+
+### 2. Map Box 31a -> `Loop [2300] / HI / HI01`
+1. **Qualifier `HI0101` (`"BH"`):**
+   - Drag a **String Constant** functoid onto the canvas, right-click -> **Edit Script Block...**, set `return "BH";`, and wire it to **`HI01 / HI0101`**.
+2. **Occurrence Code `HI0102`:**
+   - Wire `Box31a_Code` (optionally through **Trim**) to **`HI01 / HI0102`**.
+3. **Date Format Qualifier `HI0103` (`"D8"`):**
+   - Drag a **String Constant** functoid, set `return "D8";`, and wire it to **`HI01 / HI0103`**.
+4. **Occurrence Date `HI0104` (`yyyyMMdd`):**
+   - Drag a **Trim** (or **String**) functoid onto the canvas, wire `Box31a_Date` to its input, and wire its output to **`HI01 / HI0104`**.
+   - Right-click the functoid -> **Edit Script Block...** and convert the PDF date to `yyyyMMdd`:
+     ```csharp
+     public string FormatX12Date(string rawDate) {
+         if (string.IsNullOrWhiteSpace(rawDate)) return string.Empty;
+         string s = rawDate.Trim();
+         if (DateTime.TryParse(s, out var dt)) return dt.ToString("yyyyMMdd");
+         if (DateTime.TryParseExact(s, new[] { "MMddyy", "MMddyyyy", "MM-dd-yy", "MM-dd-yyyy", "MM/dd/yy", "MM/dd/yyyy" },
+             System.Globalization.CultureInfo.InvariantCulture,
+             System.Globalization.DateTimeStyles.None, out dt)) {
+             return dt.ToString("yyyyMMdd");
+         }
+         return s;
+     }
+     ```
+
+### 3. Map Box 31b -> `Loop [2300] / HI / HI02` (If Present)
+Repeat the same wiring for line `b`:
+- `"BH"` -> **`HI02 / HI0201`**
+- `Box31b_Code` -> **`HI02 / HI0202`**
+- `"D8"` -> **`HI02 / HI0203`**
+- `Box31b_Date` -> `FormatX12Date` -> **`HI02 / HI0204`**
+
+Click **Execute** to verify the generated `<HI>` segment in `POoutput.xml`.

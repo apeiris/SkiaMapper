@@ -54,5 +54,35 @@ namespace SkiaMapper.Models {
 
         [XmlElement("PdfPanY")]
         public float PdfPanY { get; set; } = 0f;
+
+        [XmlElement("WindowLeft")]
+        public int WindowLeft { get; set; }
+
+        [XmlElement("WindowTop")]
+        public int WindowTop { get; set; }
+
+        [XmlElement("WindowWidth")]
+        public int WindowWidth { get; set; }
+
+        [XmlElement("WindowHeight")]
+        public int WindowHeight { get; set; }
+
+        [XmlElement("WindowState")]
+        public int WindowState { get; set; }
+
+        [XmlElement("BottomLogHeight")]
+        public int BottomLogHeight { get; set; }
+
+        [XmlElement("ActiveTabIndex")]
+        public int ActiveTabIndex { get; set; }
+
+        [XmlElement("ShowOutputChecked")]
+        public bool ShowOutputChecked { get; set; } = true;
+
+        [XmlElement("SourceScrollY")]
+        public float SourceScrollY { get; set; }
+
+        [XmlElement("DestinationScrollY")]
+        public float DestinationScrollY { get; set; }
     }
 }
