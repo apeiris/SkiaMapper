@@ -67,6 +67,7 @@ namespace SkiaMapper.Controls {
 
         // PDFium Preview & Marked Region State
         private SKImage? _pdfPreviewImage;
+        private SizeF _pdfPagePoints;
         private int _pdfPreviewPageIndex = 0;
         private int _pdfPageCount = 0;
         private const float PdfPreviewPaneHeight = 230f;
@@ -227,6 +228,7 @@ namespace SkiaMapper.Controls {
         public void DisplayPdfPreview(string filePath, int pageIndex = 0) {
             _pdfPreviewImage?.Dispose();
             _pdfPreviewImage = null;
+            _pdfPagePoints = SizeF.Empty;
             _pdfRenderedPageRect = SKRect.Empty;
             _pdfPageCount = 0;
             _pdfZoom = 1.0f;
@@ -243,6 +245,7 @@ namespace SkiaMapper.Controls {
                     if (_pdfPageCount > 0) {
                         _pdfPreviewPageIndex = Math.Clamp(pageIndex, 0, _pdfPageCount - 1);
                         var pageSize = pdfiumDoc.PageSizes[_pdfPreviewPageIndex];
+                        _pdfPagePoints = pageSize;
                         const float dpi = 300f;
                         float scale = dpi / 72f;
                         int width = Math.Max(1, (int)(pageSize.Width * scale));
@@ -865,7 +868,43 @@ namespace SkiaMapper.Controls {
                 };
                 canvas.DrawRect(marquee, marqueeFill);
                 canvas.DrawRect(marquee, marqueeStroke);
+
+                string metricsText = FormatMarqueeMetrics(marquee);
+                float pillW = _regionLabelFont.MeasureText(metricsText) + 10f;
+                float pillH = 16f;
+                float pillX = Math.Clamp(marquee.Left, 2f, Math.Max(2f, controlWidth - pillW - 2f));
+                float pillTop = marquee.Top - pillH - 2f;
+                if (pillTop < HeaderHeight + 2f) {
+                    pillTop = marquee.Bottom + 2f;
+                }
+                var hudRect = new SKRect(pillX, pillTop, pillX + pillW, pillTop + pillH);
+                using var hudBg = new SKPaint { Color = new SKColor(30, 41, 59, 220), Style = SKPaintStyle.Fill, IsAntialias = true };
+                using var hudText = new SKPaint { Color = SKColors.White, IsAntialias = true };
+                canvas.DrawRoundRect(hudRect, 3f, 3f, hudBg);
+                canvas.DrawText(metricsText, hudRect.Left + 5f, hudRect.Bottom - 4f, SKTextAlign.Left, _regionLabelFont, hudText);
             }
+        }
+
+        private string FormatMarqueeMetrics(SKRect marquee) {
+            if (_pdfRenderedPageRect.Width <= 0f || _pdfRenderedPageRect.Height <= 0f) {
+                return $"X:{(int)Math.Round(marquee.Left)}, Y:{(int)Math.Round(marquee.Top)}, L:{(int)Math.Round(marquee.Width)}, H:{(int)Math.Round(marquee.Height)}";
+            }
+
+            float normX = Math.Clamp((marquee.Left - _pdfRenderedPageRect.Left) / _pdfRenderedPageRect.Width, 0f, 1f);
+            float normY = Math.Clamp((marquee.Top - _pdfRenderedPageRect.Top) / _pdfRenderedPageRect.Height, 0f, 1f);
+            float normW = Math.Clamp(marquee.Width / _pdfRenderedPageRect.Width, 0f, 1f);
+            float normH = Math.Clamp(marquee.Height / _pdfRenderedPageRect.Height, 0f, 1f);
+            return FormatRegionMetrics(normX, normY, normW, normH);
+        }
+
+        private string FormatRegionMetrics(float normX, float normY, float normW, float normH) {
+            float refW = _pdfPagePoints.Width > 0 ? _pdfPagePoints.Width : Math.Max(1f, _pdfRenderedPageRect.Width);
+            float refH = _pdfPagePoints.Height > 0 ? _pdfPagePoints.Height : Math.Max(1f, _pdfRenderedPageRect.Height);
+            int x = (int)Math.Round(normX * refW);
+            int y = (int)Math.Round(normY * refH);
+            int len = (int)Math.Round(normW * refW);
+            int hgt = (int)Math.Round(normH * refH);
+            return $"X:{x}, Y:{y}, L:{len}, H:{hgt}";
         }
 
         private void DrawPdfFooterBar(SKCanvas canvas, int width, int height) {
@@ -927,9 +966,21 @@ namespace SkiaMapper.Controls {
                 ? _markedRegions.FirstOrDefault(r => r.Id == _selectedRegionId.Value)
                 : null;
 
-            string statusText = selectedRegion != null
-                ? $"{selectedRegion.Name}: {(string.IsNullOrWhiteSpace(selectedRegion.ExtractedText) ? "(empty)" : selectedRegion.ExtractedText.Replace("\r", " ").Replace("\n", " "))}"
-                : "Drag PDF to mark field • Wheel to zoom";
+            string statusText;
+            if (_isDrawingRegion) {
+                var liveMarquee = new SKRect(
+                    Math.Min(_regionDrawStart.X, _regionDrawCurrent.X),
+                    Math.Min(_regionDrawStart.Y, _regionDrawCurrent.Y),
+                    Math.Max(_regionDrawStart.X, _regionDrawCurrent.X),
+                    Math.Max(_regionDrawStart.Y, _regionDrawCurrent.Y));
+                statusText = $"Marking: {FormatMarqueeMetrics(liveMarquee)}";
+            } else if (selectedRegion != null) {
+                string metrics = FormatRegionMetrics(selectedRegion.NormalizedX, selectedRegion.NormalizedY, selectedRegion.NormalizedWidth, selectedRegion.NormalizedHeight);
+                string extracted = string.IsNullOrWhiteSpace(selectedRegion.ExtractedText) ? "(empty)" : selectedRegion.ExtractedText.Replace("\r", " ").Replace("\n", " ");
+                statusText = $"{selectedRegion.Name} [{metrics}]: {extracted}";
+            } else {
+                statusText = "Drag PDF to mark field • Wheel to zoom";
+            }
 
             SKRect statusClip = new SKRect(pageTextEnd, top, _pdfZoomOutRect.Left - 6f, height);
             if (statusClip.Width > 10f) {
@@ -1253,8 +1304,9 @@ namespace SkiaMapper.Controls {
                     MarkedRegionAdded?.Invoke(this, region);
                     MarkedRegionsChanged?.Invoke(this, EventArgs.Empty);
 
+                    string metrics = FormatRegionMetrics(region.NormalizedX, region.NormalizedY, region.NormalizedWidth, region.NormalizedHeight);
                     MainForm.LogSink?.Invoke(
-                        $"Marked PDF input field '{region.Name}' (Pg {region.PageNumber}): \"{region.ExtractedText}\"",
+                        $"Marked PDF input field '{region.Name}' (Pg {region.PageNumber}, {metrics}): \"{region.ExtractedText}\"",
                         "INFO",
                         nameof(OnMouseUp));
                 }
