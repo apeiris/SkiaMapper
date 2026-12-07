@@ -314,6 +314,11 @@ public class SkiaMapperControl : SKControl {
                         : SkiaMapper.Adapters.PdfSourcePlugin.GetPdfContentAsXmlString(MainForm.SourcePath);
                     sourceXmlReader = XmlReader.Create(new StringReader(pdfXmlContent));
                     MainForm.LogSink?.Invoke($"Loaded PDF source data: {MainForm.SourcePath}", "INFO", nameof(BtnExecuteTransform_Click));
+                    if (SourcePanelControl != null) {
+                        foreach (var tbl in SourcePanelControl.MarkedRegions.Where(r => r.IsTable || (r.Name?.StartsWith("Table_", StringComparison.OrdinalIgnoreCase) ?? false))) {
+                            MainForm.LogSink?.Invoke($"{tbl.Name} XML:\n{tbl.ExtractedText}", "INFO", nameof(BtnExecuteTransform_Click));
+                        }
+                    }
                 } else {
                     sourceXmlReader = XmlReader.Create(MainForm.SourcePath);
                     MainForm.LogSink?.Invoke($"Loaded source XML: {MainForm.SourcePath}", "INFO", nameof(BtnExecuteTransform_Click));
@@ -884,13 +889,17 @@ public class SkiaMapperControl : SKControl {
             IsAntialias = true
         };
 
+        SKPath? selectedPath = null;
+        SKPoint selectedStart = SKPoint.Empty;
+        SKPoint selectedEnd = SKPoint.Empty;
+
         foreach (var conn in Connections) {
             SKPoint startPt = GetSourceEndpointLocation(conn.Source);
             SKPoint endPt = GetTargetEndpointLocation(conn.Target);
 
             if (startPt.IsEmpty || endPt.IsEmpty) continue;
 
-            using var path = new SKPath();
+            var path = new SKPath();
             path.MoveTo(startPt.X, startPt.Y);
 
             float deltaX = Math.Abs(endPt.X - startPt.X);
@@ -902,7 +911,40 @@ public class SkiaMapperControl : SKControl {
                 endPt.X, endPt.Y
             );
 
-            canvas.DrawPath(path, wirePaint);
+            if (ReferenceEquals(conn, selectedConnection)) {
+                selectedPath = path;
+                selectedStart = startPt;
+                selectedEnd = endPt;
+            } else {
+                canvas.DrawPath(path, wirePaint);
+                path.Dispose();
+            }
+        }
+
+        if (selectedPath != null) {
+            using (selectedPath)
+            using (var glowPaint = new SKPaint {
+                Color = new SKColor(255, 165, 0, 95),
+                StrokeWidth = 7f,
+                Style = SKPaintStyle.Stroke,
+                IsAntialias = true
+            })
+            using (var highlightPaint = new SKPaint {
+                Color = new SKColor(255, 140, 0),
+                StrokeWidth = 3.5f,
+                Style = SKPaintStyle.Stroke,
+                IsAntialias = true
+            })
+            using (var dotPaint = new SKPaint {
+                Color = new SKColor(255, 140, 0),
+                Style = SKPaintStyle.Fill,
+                IsAntialias = true
+            }) {
+                canvas.DrawPath(selectedPath, glowPaint);
+                canvas.DrawPath(selectedPath, highlightPaint);
+                canvas.DrawCircle(selectedStart.X, selectedStart.Y, 4.5f, dotPaint);
+                canvas.DrawCircle(selectedEnd.X, selectedEnd.Y, 4.5f, dotPaint);
+            }
         }
     }
 

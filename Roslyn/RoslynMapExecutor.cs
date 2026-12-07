@@ -53,6 +53,7 @@ namespace SkiaMapper.Roslyn {
                     using System;
                     using System.Collections.Generic;
                     using System.Linq;
+                    using WebU=System.Net.WebUtility;
 
                     {functoid.CustomScriptBody}
                     

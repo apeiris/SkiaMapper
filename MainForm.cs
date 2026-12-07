@@ -424,8 +424,9 @@ namespace SkiaMapper {
                 });
             }
 
-            // 2. Track unique child signatures using both tag name and LoopId
-            HashSet<string> processedChildSignatures = new HashSet<string>();
+            // 2. Merge unique child signatures so repeated siblings (e.g. multiple <HI> segments)
+            // contribute the full union of their child elements (HI0103, HI0104, HI0105, HI02, etc.).
+            var childBySignature = new Dictionary<string, SchemaNode>();
 
             foreach (XmlNode childNode in element.ChildNodes) {
                 if (childNode is XmlElement childElement) {
@@ -434,15 +435,31 @@ namespace SkiaMapper {
 
                     // Create a unique signature so <Loop LoopId="N1"> and <Loop LoopId="PO1"> are treated as distinct nodes
                     string signature = string.IsNullOrEmpty(childLoopId) ? childName : $"{childName}_{childLoopId}";
+                    SchemaNode parsedChild = BuildSchemaTreeFromXmlStatic(childElement, depth + 1);
 
-                    if (!processedChildSignatures.Contains(signature)) {
-                        processedChildSignatures.Add(signature);
-                        node.Children.Add(BuildSchemaTreeFromXmlStatic(childElement, depth + 1));
+                    if (!childBySignature.TryGetValue(signature, out SchemaNode? existingChild)) {
+                        childBySignature[signature] = parsedChild;
+                        node.Children.Add(parsedChild);
+                    } else {
+                        MergeSchemaNodes(existingChild, parsedChild);
                     }
                 }
             }
 
             return node;
+        }
+
+        private static void MergeSchemaNodes(SchemaNode target, SchemaNode source) {
+            foreach (var srcChild in source.Children) {
+                var existing = target.Children.FirstOrDefault(c =>
+                    c.IsAttribute == srcChild.IsAttribute &&
+                    string.Equals(c.Name, srcChild.Name, StringComparison.Ordinal));
+                if (existing == null) {
+                    target.Children.Add(srcChild);
+                } else {
+                    MergeSchemaNodes(existing, srcChild);
+                }
+            }
         }
         private SchemaNode BuildSchemaTreeFromXml(XmlElement xmlElement, int currentDepth = 0) {
             string nodeDisplayName = string.IsNullOrEmpty(xmlElement.Prefix)

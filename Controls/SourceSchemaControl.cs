@@ -1293,7 +1293,11 @@ namespace SkiaMapper.Controls {
 
                     using (new WaitCursorScope()) {
                         try {
-                            region.ExtractedText = _pdfAdapter.ExtractTextFromRegion(_sourcePath, region);
+                            region.ExtractedText = _pdfAdapter.ExtractTextFromRegion(_sourcePath, region, out bool isMultiColumn);
+                            if (isMultiColumn && !region.ParentRegionId.HasValue) {
+                                region.IsTable = true;
+                                region.Name = GenerateUniqueTableName();
+                            }
                         } catch (Exception ex) {
                             MainForm.LogSink?.Invoke($"PDF text extraction failed for {region.Name}: {ex.Message}", "WARN", nameof(OnMouseUp));
                         }
@@ -1336,6 +1340,14 @@ namespace SkiaMapper.Controls {
                 index++;
             }
             return $"Field_{index}";
+        }
+
+        private string GenerateUniqueTableName() {
+            int index = 1;
+            while (_markedRegions.Any(r => string.Equals(r.Name, $"Table_{index:D2}", StringComparison.OrdinalIgnoreCase))) {
+                index++;
+            }
+            return $"Table_{index:D2}";
         }
 
         private void ToggleContextRegionLoop() {

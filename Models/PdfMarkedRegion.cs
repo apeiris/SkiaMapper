@@ -35,6 +35,22 @@ namespace SkiaMapper.Models {
         /// </summary>
         public Guid? ParentRegionId { get; set; }
 
+        /// <summary>
+        /// When true, collects text below NormalizedY within [NormalizedX..NormalizedX+NormalizedWidth]
+        /// until a vertical gap larger than GapThreshold is encountered.
+        /// </summary>
+        public bool StopOnLargeGap { get; set; } = false;
+
+        /// <summary>
+        /// Normalized vertical gap threshold [0..1] for StopOnLargeGap mode (default 0.03 ≈ 24pt on Letter page).
+        /// </summary>
+        public float GapThreshold { get; set; } = 0.03f;
+
+        /// <summary>
+        /// When true, extracted text is structured as an XML Table/Row/td hierarchy.
+        /// </summary>
+        public bool IsTable { get; set; } = false;
+
         public string ToNodePath() => $"{NodePathPrefix}{Id}";
 
         public static bool TryParseRegionId(string? nodePath, out Guid regionId) {

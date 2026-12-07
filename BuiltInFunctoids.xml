@@ -364,4 +364,138 @@ public string GetBillToByIsa06(string isa05, string isa06) {
         ]]>
     </ScriptTemplate>
 </Functoid>
+
+<Functoid name="Table To HI" catId="8" Id="810">
+    <MethodNameFormat>TableToHI({0})</MethodNameFormat>
+    <ScriptTemplate>
+        <![CDATA[
+        public string TableToHI(XPathNodeIterator tableNodes) {
+            if (tableNodes == null) return string.Empty;
+            var sb = new System.Text.StringBuilder();
+            int count = 0;
+            while (tableNodes.MoveNext()) {
+                var current = tableNodes.Current;
+                if (current == null) continue;
+                var rows = current.Name == "Row"
+                    ? current.Select(".")
+                    : current.Select(".//Row");
+                if (rows == null) continue;
+                while (rows.MoveNext()) {
+                    var cells = rows.Current?.Select("td");
+                    if (cells == null) continue;
+                    string code = cells.MoveNext() ? (cells.Current?.Value?.Trim() ?? string.Empty) : string.Empty;
+                    string rawAmt = cells.MoveNext() ? (cells.Current?.Value?.Trim() ?? string.Empty) : string.Empty;
+                    string amt = rawAmt.Replace("$", string.Empty).Replace(",", string.Empty);
+                    amt = System.Text.RegularExpressions.Regex.Replace(amt, @"\s+", ".");
+                    amt = System.Text.RegularExpressions.Regex.Replace(amt, @"^0+(?=\d)", string.Empty);
+                    if (amt.StartsWith(".")) amt = "0" + amt;
+                    if (string.IsNullOrEmpty(code) && string.IsNullOrEmpty(amt)) continue;
+                    if (count > 0) sb.Append("</HI><HI>");
+                    sb.Append($"<HI01><HI0101>BE</HI0101>\r\n<HI0102>{System.Net.WebUtility.HtmlEncode(code)}</HI0102>\r\n<HI0103></HI0103>\r\n<HI0104></HI0104>\r\n<HI0105>{System.Net.WebUtility.HtmlEncode(amt)}</HI0105>\r\n</HI01>");
+                    count++;
+                }
+            }
+            return sb.ToString();
+        }
+        ]]>
+    </ScriptTemplate>
+</Functoid>
+
+<Functoid name="Table Cell" catId="8" Id="811">
+    <MethodNameFormat>GetTableCell({0}, {1}, {2})</MethodNameFormat>
+    <ScriptTemplate>
+        <![CDATA[
+        public string GetTableCell(XPathNodeIterator tableNodes, int rowIndex = 1, int colIndex = 1) {
+            if (tableNodes == null || rowIndex < 1 || colIndex < 1) return string.Empty;
+            while (tableNodes.MoveNext()) {
+                var rows = tableNodes.Current?.Select("Row");
+                if (rows == null) continue;
+                int r = 0;
+                while (rows.MoveNext()) {
+                    r++;
+                    if (r != rowIndex) continue;
+                    var cells = rows.Current?.Select("td");
+                    if (cells == null) return string.Empty;
+                    int c = 0;
+                    while (cells.MoveNext()) {
+                        c++;
+                        if (c == colIndex) return cells.Current?.Value?.Trim() ?? string.Empty;
+                    }
+                }
+            }
+            return string.Empty;
+        }
+        ]]>
+    </ScriptTemplate>
+</Functoid>
+
+	<Functoid name="Table To HI (3)" catId="8" Id="812">
+		<MethodNameFormat>TableToHI3({0}, {1}, {2})</MethodNameFormat>
+		<ScriptTemplate>
+			<![CDATA[
+        public string TableToHI3(System.Xml.XPath.XPathNodeIterator table1, System.Xml.XPath.XPathNodeIterator table2, System.Xml.XPath.XPathNodeIterator table3) {
+            const int MaxPerSegment = 12;
+            const int MaxTotalItems = 24;
+
+            var items = new System.Collections.Generic.List<(string Code, string Amount)>();
+
+            foreach (var tableNodes in new[] { table1, table2, table3 }) {
+                if (tableNodes == null) continue;
+                var iter = tableNodes.Clone();
+                while (iter.MoveNext()) {
+                    var current = iter.Current;
+                    if (current == null) continue;
+
+                    var rows = current.Name == "Row"
+                        ? current.Clone().Select(".")
+                        : current.Clone().Select(".//Row");
+                    if (rows == null) continue;
+
+                    while (rows.MoveNext()) {
+                        var cells = rows.Current?.Clone().Select("td");
+                        if (cells == null) continue;
+
+                        string code = cells.MoveNext()
+                            ? (cells.Current?.Value?.Trim().ToUpperInvariant() ?? string.Empty)
+                            : string.Empty;
+                        string rawAmt = cells.MoveNext()
+                            ? (cells.Current?.Value?.Trim() ?? string.Empty)
+                            : string.Empty;
+
+                        if (string.IsNullOrWhiteSpace(code)) continue;
+
+                        string amt = rawAmt.Replace("$", string.Empty).Replace(",", string.Empty);
+                        amt = System.Text.RegularExpressions.Regex.Replace(amt, @"\s+", ".");
+                        amt = System.Text.RegularExpressions.Regex.Replace(amt, @"^0+(?=\d)", string.Empty);
+                        if (amt.StartsWith(".")) amt = "0" + amt;
+
+                        items.Add((code, amt));
+                        if (items.Count >= MaxTotalItems) break;
+                    }
+                    if (items.Count >= MaxTotalItems) break;
+                }
+                if (items.Count >= MaxTotalItems) break;
+            }
+
+            if (items.Count == 0) return string.Empty;
+
+            var sb = new System.Text.StringBuilder();
+            for (int i = 0; i < items.Count; i++) {
+                int posInSegment = (i % MaxPerSegment) + 1; // 01..12
+                if (i > 0 && i % MaxPerSegment == 0) {
+                    sb.Append("</HI><HI>");
+                }
+
+                string tag = $"HI{posInSegment:D2}";
+                string encCode = System.Net.WebUtility.HtmlEncode(items[i].Code);
+                string encAmt = System.Net.WebUtility.HtmlEncode(items[i].Amount);
+
+                sb.Append($"<{tag}><{tag}01>BE</{tag}01><{tag}02>{encCode}</{tag}02><{tag}03></{tag}03><{tag}04></{tag}04><{tag}05>{encAmt}</{tag}05></{tag}>");
+            }
+
+            return sb.ToString();
+        }
+        ]]>
+		</ScriptTemplate>
+	</Functoid>
 </BuiltInFunctoids>

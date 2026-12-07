@@ -75,6 +75,7 @@ namespace SkiaMapper.Services {
             codeBuilder.AppendLine("using System;");
             codeBuilder.AppendLine("using System.Linq;");
             codeBuilder.AppendLine("using System.Data;");
+            codeBuilder.AppendLine("using System.Xml.XPath;");
             codeBuilder.AppendLine("using Microsoft.Data.SqlClient;");
             codeBuilder.AppendLine("namespace SkiaMapper.Dynamic {");
             codeBuilder.AppendLine("    public class FunctoidExtension {");
@@ -108,7 +109,7 @@ namespace SkiaMapper.Services {
 
                 string script;
                 if (!string.IsNullOrWhiteSpace(functoid.CustomScriptBody)) {
-                    script = functoid.CustomScriptBody.Trim();
+                    script = WrapArrayFunctoidIfNeeded(functoid.CustomScriptBody.Trim(), methodName, paramCount);
                 } else {
                     var paramList = string.Join(", ", Enumerable.Range(0, Math.Max(1, paramCount)).Select(i => $"object p{i}"));
                     script = $"public static string {methodName}({paramList}) {{ return p0?.ToString() ?? \"\"; }}";
@@ -136,7 +137,10 @@ namespace SkiaMapper.Services {
                 MetadataReference.CreateFromFile(Assembly.Load("System.ComponentModel.Primitives").Location),
                 MetadataReference.CreateFromFile(Assembly.Load("System.ComponentModel.TypeConverter").Location),
                 MetadataReference.CreateFromFile(Assembly.Load("System.Xml.ReaderWriter").Location),
-                MetadataReference.CreateFromFile(Assembly.Load("System.Private.Xml").Location)
+                MetadataReference.CreateFromFile(Assembly.Load("System.Private.Xml").Location),
+                MetadataReference.CreateFromFile(typeof(System.Xml.XPath.XPathNodeIterator).Assembly.Location),
+                MetadataReference.CreateFromFile(typeof(System.Text.RegularExpressions.Regex).Assembly.Location),
+                MetadataReference.CreateFromFile(typeof(System.Net.WebUtility).Assembly.Location)
             };
 
             var compilation = CSharpCompilation.Create(
@@ -243,14 +247,20 @@ namespace SkiaMapper.Services {
                         if (srcFunctoid != null && srcFunctoid.Definition?.Name == "Looping") {
                             rawPath = GetLoopingFunctoidRawPath(srcFunctoid.Id);
                         } else {
-                            var firstInputWire = _connections.FirstOrDefault(c => c.Target?.FunctoidInstanceId == srcFunctoid?.Id && c.Source?.NodePath != null);
+                            var firstInputWire = _connections.FirstOrDefault(c =>
+                                c.Target?.FunctoidInstanceId == srcFunctoid?.Id &&
+                                c.Source?.Type == ConnectionEndpointType.SourceNode &&
+                                !string.IsNullOrWhiteSpace(c.Source.NodePath));
                             if (firstInputWire?.Source != null) {
-                                rawPath = $"//{ToValidXPath(firstInputWire.Source.NodePath)}";
+                                string xp = ToValidXPath(firstInputWire.Source.NodePath);
+                                if (!string.IsNullOrWhiteSpace(xp)) {
+                                    rawPath = $"//{xp}";
+                                }
                             }
                         }
                     }
 
-                    if (!string.IsNullOrEmpty(rawPath)) {
+                    if (!string.IsNullOrEmpty(rawPath) && rawPath != "//") {
                         int loopIndex = rawPath.LastIndexOf("Loop[@LoopId");
                         if (loopIndex >= 0) {
                             int closingBracket = rawPath.IndexOf(']', loopIndex);
@@ -319,9 +329,9 @@ namespace SkiaMapper.Services {
                 sb.AppendLine($"{indent}<xsl:attribute name=\"{attrName}\">");
                 if (!string.IsNullOrEmpty(node.ValueExpression)) {
                     string expr = node.ValueExpression;
-                    if (!string.IsNullOrEmpty(activeLoopPath)) {
+                    if (!string.IsNullOrEmpty(activeLoopPath) && activeLoopPath != "//") {
                         string prefix = activeLoopPath.TrimEnd('/') + "/";
-                        if (expr.Contains(prefix)) {
+                        if (prefix.Length > 1 && expr.Contains(prefix)) {
                             expr = expr.Replace(prefix, "");
                         }
                     }
@@ -348,19 +358,24 @@ namespace SkiaMapper.Services {
             if (elementChildren.Count == 0 && attributeChildren.Count == 0) {
                 if (!string.IsNullOrEmpty(node.ValueExpression)) {
                     string expr = node.ValueExpression;
-                    if (!string.IsNullOrEmpty(currentLoopPath)) {
+                    if (!string.IsNullOrEmpty(currentLoopPath) && currentLoopPath != "//") {
                         string prefix = currentLoopPath.TrimEnd('/') + "/";
-                        if (expr.Contains(prefix)) {
+                        if (prefix.Length > 1 && expr.Contains(prefix)) {
                             expr = expr.Replace(prefix, "");
                         }
                     }
 
                     bool isFunctionCall = expr.Contains("(");
-                    string doeAttr = isFunctionCall ? " disable-output-escaping=\"yes\"" : "";
-
-                    sb.AppendLine($"{indent}<{elemName}{openAttrs}>");
-                    sb.AppendLine($"{indent}  <xsl:value-of select=\"{expr}\"{doeAttr} />");
-                    sb.AppendLine($"{indent}</{elemName}>");
+                    if (!isFunctionCall && expr.EndsWith("/Table", StringComparison.Ordinal)) {
+                        sb.AppendLine($"{indent}<{elemName}{openAttrs}>");
+                        sb.AppendLine($"{indent}  <xsl:copy-of select=\"{expr}\" />");
+                        sb.AppendLine($"{indent}</{elemName}>");
+                    } else {
+                        string doeAttr = isFunctionCall ? " disable-output-escaping=\"yes\"" : "";
+                        sb.AppendLine($"{indent}<{elemName}{openAttrs}>");
+                        sb.AppendLine($"{indent}  <xsl:value-of select=\"{expr}\"{doeAttr} />");
+                        sb.AppendLine($"{indent}</{elemName}>");
+                    }
                 } else {
                     sb.AppendLine($"{indent}<{elemName}{openAttrs}/>");
                 }
@@ -458,7 +473,12 @@ namespace SkiaMapper.Services {
                     if (matchingWire != null && matchingWire.Source != null) {
                         if (matchingWire.Source.Type == ConnectionEndpointType.SourceNode) {
                             string cleanPath = ToValidXPath(matchingWire.Source.NodePath, derivedQualifier);
-                            argumentExpressions.Add($"string(//{cleanPath})");
+                            string? scriptBody = targetFunctoid.CustomScriptBody ?? targetFunctoid.Definition?.ScriptTemplate;
+                            if (IsXPathNodeIteratorSlot(scriptBody, slotIndex)) {
+                                argumentExpressions.Add($"//{cleanPath}");
+                            } else {
+                                argumentExpressions.Add($"string(//{cleanPath})");
+                            }
                         } else if (matchingWire.Source.Type == ConnectionEndpointType.Functoid) {
                             string nestedCall = TraceSourceEndpoint(matchingWire.Source, out bool innerIsFunctoid, derivedQualifier);
                             argumentExpressions.Add(innerIsFunctoid || nestedCall.StartsWith("user:")
@@ -473,6 +493,8 @@ namespace SkiaMapper.Services {
                             argumentExpressions.Add("5");
                         } else if (IsNumericParameterSlot(targetFunctoid.CustomScriptBody ?? targetFunctoid.Definition?.ScriptTemplate, slotIndex)) {
                             argumentExpressions.Add("0");
+                        } else if (IsXPathNodeIteratorSlot(targetFunctoid.CustomScriptBody ?? targetFunctoid.Definition?.ScriptTemplate, slotIndex)) {
+                            argumentExpressions.Add("/..");
                         } else {
                             argumentExpressions.Add("''");
                         }
@@ -547,6 +569,101 @@ namespace SkiaMapper.Services {
             return null;
         }
 
+        private static string WrapArrayFunctoidIfNeeded(string scriptBody, string targetMethodName, int wiredParamCount) {
+            try {
+                var tree = CSharpSyntaxTree.ParseText($"class __FunctoidHost {{\n{scriptBody}\n}}");
+                var method = tree.GetRoot().DescendantNodes().OfType<MethodDeclarationSyntax>().FirstOrDefault();
+                if (method == null) return scriptBody;
+
+                string returnType = method.ReturnType.ToString().Trim();
+                var parameters = method.ParameterList.Parameters;
+                bool hasArrayReturn = returnType.EndsWith("[]", StringComparison.Ordinal);
+                bool hasArrayParam = parameters.Any(p =>
+                    p.Modifiers.Any(m => m.IsKind(SyntaxKind.ParamsKeyword)) ||
+                    (p.Type?.ToString().Trim().EndsWith("[]", StringComparison.Ordinal) ?? false));
+
+                if (!hasArrayReturn && !hasArrayParam) {
+                    return scriptBody;
+                }
+
+                string implName = $"__impl_{method.Identifier.Text}_{Guid.NewGuid():N}";
+                var implMethod = method
+                    .WithModifiers(SyntaxFactory.TokenList(SyntaxFactory.Token(SyntaxKind.PrivateKeyword)))
+                    .WithIdentifier(SyntaxFactory.Identifier(implName));
+
+                var wrapperSb = new StringBuilder();
+                wrapperSb.AppendLine(implMethod.NormalizeWhitespace().ToFullString());
+
+                // Build XSLT-compatible scalar signature
+                var wrapperParams = new List<string>();
+                var callArgs = new List<string>();
+
+                if (parameters.Count == 1 && hasArrayParam) {
+                    string elemType = (parameters[0].Type?.ToString().Trim() ?? "string[]").TrimEnd('[', ']');
+                    int count = Math.Max(1, wiredParamCount);
+                    for (int i = 0; i < count; i++) {
+                        wrapperParams.Add($"string p{i}");
+                    }
+                    if (elemType is "double" or "Double") {
+                        var parsed = Enumerable.Range(0, count)
+                            .Select(i => $"(double.TryParse(p{i}, out var d{i}) ? d{i} : 0d)");
+                        callArgs.Add($"new double[] {{ {string.Join(", ", parsed)} }}");
+                    } else if (elemType is "int" or "Int32") {
+                        var parsed = Enumerable.Range(0, count)
+                            .Select(i => $"(int.TryParse(p{i}, out var n{i}) ? n{i} : 0)");
+                        callArgs.Add($"new int[] {{ {string.Join(", ", parsed)} }}");
+                    } else if (count == 1) {
+                        callArgs.Add("(p0 ?? string.Empty).Split(new[] { \"\\r\\n\", \"\\n\", \",\" }, StringSplitOptions.RemoveEmptyEntries)");
+                    } else {
+                        var items = Enumerable.Range(0, count).Select(i => $"p{i} ?? string.Empty");
+                        callArgs.Add($"new string[] {{ {string.Join(", ", items)} }}");
+                    }
+                } else {
+                    for (int i = 0; i < parameters.Count; i++) {
+                        var p = parameters[i];
+                        string pType = p.Type?.ToString().Trim() ?? "string";
+                        string pName = p.Identifier.Text;
+                        if (pType.EndsWith("[]", StringComparison.Ordinal)) {
+                            string elemType = pType.TrimEnd('[', ']');
+                            wrapperParams.Add($"string {pName}");
+                            if (elemType is "double" or "Double") {
+                                callArgs.Add($"({pName} ?? string.Empty).Split(new[] {{ ',', ';' }}, StringSplitOptions.RemoveEmptyEntries).Select(s => double.TryParse(s.Trim(), out var v) ? v : 0d).ToArray()");
+                            } else {
+                                callArgs.Add($"({pName} ?? string.Empty).Split(new[] {{ \"\\r\\n\", \"\\n\", \",\" }}, StringSplitOptions.RemoveEmptyEntries)");
+                            }
+                        } else {
+                            wrapperParams.Add($"{pType} {pName}");
+                            callArgs.Add(pName);
+                        }
+                    }
+                }
+
+                string wrapperReturn = hasArrayReturn ? "string" : returnType;
+                string invocation = $"{implName}({string.Join(", ", callArgs)})";
+                string returnStmt = hasArrayReturn
+                    ? $"var __res = {invocation}; return __res == null ? string.Empty : string.Join(\"\\n\", __res);"
+                    : $"return {invocation};";
+
+                wrapperSb.AppendLine($"public {wrapperReturn} {targetMethodName}({string.Join(", ", wrapperParams)}) {{ {returnStmt} }}");
+                return wrapperSb.ToString();
+            } catch {
+                return scriptBody;
+            }
+        }
+
+        private static bool IsXPathNodeIteratorSlot(string? scriptBody, int slotIndex) {
+            if (string.IsNullOrWhiteSpace(scriptBody) || slotIndex < 0) return false;
+            try {
+                var tree = CSharpSyntaxTree.ParseText($"class __FunctoidHost {{\n{scriptBody}\n}}");
+                var method = tree.GetRoot().DescendantNodes().OfType<MethodDeclarationSyntax>().FirstOrDefault();
+                if (method == null || slotIndex >= method.ParameterList.Parameters.Count) return false;
+                string typeName = method.ParameterList.Parameters[slotIndex].Type?.ToString().Trim() ?? string.Empty;
+                return typeName == "XPathNodeIterator" || typeName.EndsWith(".XPathNodeIterator", StringComparison.Ordinal);
+            } catch {
+                return false;
+            }
+        }
+
         private static bool IsNumericParameterSlot(string? scriptBody, int slotIndex) {
             if (string.IsNullOrWhiteSpace(scriptBody) || slotIndex < 0) return false;
             try {
@@ -570,6 +687,9 @@ namespace SkiaMapper.Services {
                     }
                     if (_loopParentIds.Contains(regionId)) {
                         return $"PdfDocument/MarkedFields/Field[@Id='{regionId}']/Row";
+                    }
+                    if (region.IsTable || (region.Name?.StartsWith("Table_", StringComparison.OrdinalIgnoreCase) ?? false)) {
+                        return $"PdfDocument/MarkedFields/Field[@Id='{regionId}']/Table";
                     }
                 }
                 return $"PdfDocument/MarkedFields/Field[@Id='{regionId}']";

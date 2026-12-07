@@ -30,12 +30,33 @@ namespace SkiaMapper.Adapters {
         /// Extracts text falling inside a single marked rectangular region on a PDF page.
         /// </summary>
         public string ExtractTextFromRegion(string filePath, PdfMarkedRegion region) {
+            return ExtractTextFromRegion(filePath, region, out _);
+        }
+
+        /// <summary>
+        /// Extracts text falling inside a single marked rectangular region and reports whether
+        /// the extracted layout spans multiple horizontal columns (table-like).
+        /// </summary>
+        public string ExtractTextFromRegion(string filePath, PdfMarkedRegion region, out bool isMultiColumn) {
+            isMultiColumn = false;
             if (region == null || string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath)) {
                 return string.Empty;
             }
 
-            var results = ExtractTextFromRegions(filePath, new[] { region });
-            return results.TryGetValue(region.Id, out string? text) ? text : string.Empty;
+            var pageCharsCache = CollectCharactersByPage(filePath, new[] { region });
+            if (!pageCharsCache.TryGetValue(region.PageNumber, out var chars) || chars.Count == 0) {
+                return string.Empty;
+            }
+
+            var lines = ExtractVisualLinesInNormalizedRect(chars, region);
+            if (lines.Count == 0) return string.Empty;
+
+            isMultiColumn = HasMultipleColumns(lines);
+            if ((isMultiColumn || region.IsTable) && !region.ParentRegionId.HasValue) {
+                return BuildTableXElement(lines).ToString();
+            }
+
+            return JoinVisualLines(lines);
         }
 
         /// <summary>
@@ -140,15 +161,31 @@ namespace SkiaMapper.Adapters {
 
                     markedFieldsElement.Add(loopElem);
                 } else {
-                    string value = pageChars.Count > 0
-                        ? ExtractTextInsideNormalizedRect(pageChars, region)
-                        : (region.ExtractedText ?? string.Empty);
+                    var lines = pageChars.Count > 0
+                        ? ExtractVisualLinesInNormalizedRect(pageChars, region)
+                        : new List<List<VisualChar>>();
+                    bool isTableRegion = region.IsTable ||
+                        (region.Name?.StartsWith("Table_", StringComparison.OrdinalIgnoreCase) ?? false) ||
+                        HasMultipleColumns(lines);
 
-                    markedFieldsElement.Add(new XElement("Field",
-                        new XAttribute("Id", region.Id.ToString()),
-                        new XAttribute("Name", region.Name ?? string.Empty),
-                        new XAttribute("Page", region.PageNumber),
-                        value));
+                    if (isTableRegion && lines.Count > 0) {
+                        markedFieldsElement.Add(new XElement("Field",
+                            new XAttribute("Id", region.Id.ToString()),
+                            new XAttribute("Name", region.Name ?? string.Empty),
+                            new XAttribute("Page", region.PageNumber),
+                            new XAttribute("IsTable", "true"),
+                            BuildTableXElement(lines)));
+                    } else {
+                        string value = lines.Count > 0
+                            ? JoinVisualLines(lines)
+                            : (region.ExtractedText ?? string.Empty);
+
+                        markedFieldsElement.Add(new XElement("Field",
+                            new XAttribute("Id", region.Id.ToString()),
+                            new XAttribute("Name", region.Name ?? string.Empty),
+                            new XAttribute("Page", region.PageNumber),
+                            value));
+                    }
                 }
             }
 
@@ -258,8 +295,60 @@ namespace SkiaMapper.Adapters {
             return sb.ToString().Trim();
         }
 
-        private static string ExtractTextInsideNormalizedRect(List<VisualChar> chars, PdfMarkedRegion region) {
-            var lines = ExtractVisualLinesInNormalizedRect(chars, region);
+        private static List<string> SplitLineIntoColumnCells(List<VisualChar> line) {
+            var cells = new List<string>();
+            if (line.Count == 0) return cells;
+
+            line.Sort((a, b) => a.VisualX.CompareTo(b.VisualX));
+            var currentCell = new List<VisualChar>();
+            VisualChar? prev = null;
+
+            foreach (var ch in line) {
+                if (prev != null && ch.Text != " " && prev.Text != " ") {
+                    float gap = ch.VisualLeft - prev.VisualRight;
+                    float columnGapThreshold = Math.Max(prev.NormalizedSpaceWidth * 3.0f, 0.025f);
+                    if (gap > columnGapThreshold && currentCell.Count > 0) {
+                        cells.Add(JoinVisualLineChars(currentCell));
+                        currentCell.Clear();
+                    }
+                }
+                currentCell.Add(ch);
+                prev = ch;
+            }
+
+            if (currentCell.Count > 0) {
+                cells.Add(JoinVisualLineChars(currentCell));
+            }
+
+            return cells;
+        }
+
+        private static bool HasMultipleColumns(List<List<VisualChar>> lines) {
+            int multiColumnLines = 0;
+            foreach (var line in lines) {
+                if (SplitLineIntoColumnCells(line).Count >= 2) {
+                    multiColumnLines++;
+                    if (multiColumnLines >= 2 || lines.Count == 1) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        private static XElement BuildTableXElement(List<List<VisualChar>> lines) {
+            var tableElem = new XElement("Table");
+            for (int rowIdx = 0; rowIdx < lines.Count; rowIdx++) {
+                var rowElem = new XElement("Row", new XAttribute("Index", rowIdx + 1));
+                foreach (string cellText in SplitLineIntoColumnCells(lines[rowIdx])) {
+                    rowElem.Add(new XElement("td", cellText));
+                }
+                tableElem.Add(rowElem);
+            }
+            return tableElem;
+        }
+
+        private static string JoinVisualLines(List<List<VisualChar>> lines) {
             if (lines.Count == 0) return string.Empty;
 
             var sb = new StringBuilder();
@@ -271,6 +360,11 @@ namespace SkiaMapper.Adapters {
             }
 
             return sb.ToString().Trim();
+        }
+
+        private static string ExtractTextInsideNormalizedRect(List<VisualChar> chars, PdfMarkedRegion region) {
+            var lines = ExtractVisualLinesInNormalizedRect(chars, region);
+            return JoinVisualLines(lines);
         }
 
         private sealed class VisualChar {
