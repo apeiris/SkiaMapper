@@ -16,7 +16,6 @@ namespace SkiaMapper.Controls;
 public class DestinationSchemaControl : SKControl {
     #region Events & Callbacks
     public event EventHandler<string>? DestinationPathChanged;
-    public event EventHandler<string>? LogMessageRequested;
     public event EventHandler? DestinationSchemaReloaded;
     public event EventHandler<string>? NodeClicked;
     public event EventHandler<string>? SetConstantRequested;
@@ -529,20 +528,18 @@ public class DestinationSchemaControl : SKControl {
     protected override void OnMouseMove(MouseEventArgs e) {
         base.OnMouseMove(e);
         if (isDraggingDestinationScrollbar) {
-            float viewableHeight = Height - HeaderHeight;
-            float trackHeight = viewableHeight - 8f;
-            float scrollMaxVirtual = maxDestinationContentHeight - trackHeight;
-            if (trackHeight > 0f && scrollMaxVirtual > 0f) {
-                float viewRatio = trackHeight / maxDestinationContentHeight;
-                float thumbHeight = Math.Max(25f, trackHeight * viewRatio);
-                float scrollableTrack = trackHeight - thumbHeight;
-                if (scrollableTrack > 0f) {
-                    float deltaY = e.Y - scrollbarDragStartY;
-                    float ratio = scrollMaxVirtual / scrollableTrack;
-                    destinationVirtualScrollY = Math.Clamp(scrollbarDragStartScrollY - (deltaY * ratio), -scrollMaxVirtual, 0f);
-                    Invalidate();
-                    this.Parent?.Invalidate();
-                }
+            float trackHeight = (Height - HeaderHeight) - 8f;
+            float updatedScrollY = SkiaMapperControl.ComputeDragScrollY(
+                destinationVirtualScrollY,
+                scrollbarDragStartScrollY,
+                scrollbarDragStartY,
+                e.Y,
+                trackHeight,
+                maxDestinationContentHeight);
+            if (updatedScrollY != destinationVirtualScrollY) {
+                destinationVirtualScrollY = updatedScrollY;
+                Invalidate();
+                this.Parent?.Invalidate();
             }
         }
     }

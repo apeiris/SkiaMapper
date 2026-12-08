@@ -40,11 +40,6 @@ public class SkiaMapperControl : SKControl {
         }
     }
 
-    // Destination Tree Virtual Scroll State
-    private float destinationVirtualScrollY = 0f;
-    private float maxDestinationContentHeight = 0f;
-    private bool isDraggingDestinationScrollbar = false;
-
     // Panel Dimension Metrics (Splitters)
     private float leftTreeWidth = 280f;
     private float rightTreeWidth = 280f;
@@ -78,9 +73,6 @@ public class SkiaMapperControl : SKControl {
     private SKRect executeXsltBtnRect;
     private SKRect xsltFileEllipsisRect;
     private SKRect showOutputCheckboxRect;
-    private SKRect destinationFileEditRect;
-    private SKRect destinationFileViewRect;
-    private SKRect destinationFileEllipsisRect;
 
     private bool showOutputChecked = true;
 
@@ -524,22 +516,6 @@ public class SkiaMapperControl : SKControl {
             toolboxVirtualScrollY += scrollDelta;
             float minScrollY = -(maxToolboxContentHeight - viewableHeight);
             toolboxVirtualScrollY = Math.Clamp(toolboxVirtualScrollY, minScrollY, 0f);
-            Invalidate();
-            return;
-        }
-
-        if (e.X > centerRight && e.Y > 32f) {
-            float viewableHeight = Height - 32f;
-            if (maxDestinationContentHeight <= viewableHeight) {
-                destinationVirtualScrollY = 0f;
-                Invalidate();
-                return;
-            }
-
-            int scrollDelta = e.Delta > 0 ? 30 : -30;
-            destinationVirtualScrollY += scrollDelta;
-            float minScrollY = -(maxDestinationContentHeight - viewableHeight);
-            destinationVirtualScrollY = Math.Clamp(destinationVirtualScrollY, minScrollY, 0f);
             Invalidate();
             return;
         }
@@ -1154,101 +1130,11 @@ public class SkiaMapperControl : SKControl {
     protected override void OnMouseDown(MouseEventArgs e) {
         lastMousePos = new PointF(e.X, e.Y);
         this.Focus();
-        float headerHeight = 32f;
         float centerLeft = leftTreeWidth;
         float centerRight = Width - rightTreeWidth;
 
         switch (e.Button) {
             case MouseButtons.Left:
-                // Expand / Collapse Chevron Intercept: Destination Tree
-                if (e.Y > headerHeight && e.X > centerRight && DestinationRoot != null) {
-                    float contentMouseY = e.Y - (headerHeight + 8f + destinationVirtualScrollY);
-                    float traversalY = 0f;
-                    if (TryToggleNodeExpansion(DestinationRoot, contentMouseY, e.X, centerRight, 0, ref traversalY)) {
-                        Invalidate();
-                        return;
-                    }
-                }
-
-                // Destination Panel Scrollbar Intercept
-                if (e.X > centerRight && e.Y >= headerHeight) {
-                    float destViewableHeight = Height - headerHeight;
-                    if (maxDestinationContentHeight > destViewableHeight) {
-                        float scrollbarWidth = 5f;
-                        float trackLeft = Width - scrollbarWidth - 4f;
-                        float trackTop = headerHeight + 4f;
-                        float trackHeight = destViewableHeight - 8f;
-                        float viewRatio = trackHeight / maxDestinationContentHeight;
-                        float thumbHeight = Math.Max(25f, trackHeight * viewRatio);
-                        float scrollMaxVirtual = maxDestinationContentHeight - trackHeight;
-                        float scrollPercent = scrollMaxVirtual <= 0 ? 0 : (-destinationVirtualScrollY / scrollMaxVirtual);
-                        float thumbTop = trackTop + ((trackHeight - thumbHeight) * scrollPercent);
-                        SKRect trackRect = new SKRect(trackLeft, trackTop, trackLeft + scrollbarWidth, trackTop + trackHeight);
-                        SKRect thumbRect = new SKRect(trackLeft, thumbTop, trackLeft + scrollbarWidth, thumbTop + thumbHeight);
-
-                        if (trackRect.Contains(e.X, e.Y)) {
-                            if (thumbRect.Contains(e.X, e.Y)) {
-                                isDraggingDestinationScrollbar = true;
-                            } else {
-                                float trackScrollableHeight = trackHeight - thumbHeight;
-                                if (trackScrollableHeight > 0) {
-                                    float clickOffsetPercent = Math.Clamp((e.Y - trackTop - (thumbHeight / 2f)) / trackScrollableHeight, 0f, 1f);
-                                    destinationVirtualScrollY = -clickOffsetPercent * scrollMaxVirtual;
-                                }
-                                isDraggingDestinationScrollbar = true;
-                            }
-                            Capture = true;
-                            Invalidate();
-                            return;
-                        }
-                    }
-                }
-
-                // Destination Edit & View Header Buttons Intercept
-                if (destinationFileEditRect.Contains(e.X, e.Y)) {
-                    if (!string.IsNullOrEmpty(MainForm.DestinationPath) && File.Exists(MainForm.DestinationPath)) {
-                        try {
-                            string xmlContent = File.ReadAllText(MainForm.DestinationPath);
-                            MainForm.LogSink?.Invoke($"Loaded destination schema for editing: {MainForm.DestinationPath}", "INFO", nameof(OnMouseDown));
-                            using var editor = new EditorDialog(xmlContent, "Destination XML Schema");
-                            if (editor.ShowDialog() == DialogResult.OK) {
-                                File.WriteAllText(MainForm.DestinationPath, editor.ScriptContent);
-                                MainForm.LogSink?.Invoke($"Saved destination schema: {MainForm.DestinationPath}", "INFO", nameof(OnMouseDown));
-                                this.DestinationRoot = MainForm.LoadSchemaFromFile(MainForm.DestinationPath);
-                                MainForm.LogSink?.Invoke($"Destination Schema updated: {MainForm.DestinationPath}", "INFO", nameof(OnMouseDown));
-                                Invalidate();
-                            }
-                        } catch (Exception ex) {
-                            MessageBox.Show($"Error opening schema editor:\n{ex.Message}", "Editor Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                        }
-                    }
-                    return;
-                }
-
-                if (destinationFileViewRect.Contains(e.X, e.Y)) {
-                    if (!string.IsNullOrEmpty(MainForm.DestinationPath) && File.Exists(MainForm.DestinationPath)) {
-                        var viewerForm = new SkiaMapper.Forms.OutputViewerForm(MainForm.DestinationPath, "Target schema");
-                        viewerForm.Show(this.FindForm());
-                    }
-                    return;
-                }
-
-                if (destinationFileEllipsisRect.Contains(e.X, e.Y)) {
-                    using var ofd = new OpenFileDialog { Filter = "XML Files (*.xml)|*.xml|All Files (*.*)|*.*", Title = "Select Destination Target XML Schema" };
-                    if (ofd.ShowDialog() == DialogResult.OK) {
-                        MainForm.DestinationPath = ofd.FileName;
-                        ResetCanvasState();
-                        try {
-                            this.DestinationRoot = MainForm.LoadSchemaFromFile(ofd.FileName);
-                        } catch (Exception ex) {
-                            MessageBox.Show($"Failed to load destination schema tree:\n{ex.Message}", "Schema Load Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                            this.DestinationRoot = null;
-                        }
-                        Invalidate();
-                    }
-                    return;
-                }
-
                 // Tool Palette Overlay Intercept
                 if (paletteBounds.Contains(e.X, e.Y)) {
                     ProcessLeftClickToolPalette(e);
@@ -1526,18 +1412,16 @@ public class SkiaMapperControl : SKControl {
 
         if (isDraggingToolboxScrollbar) {
             float viewableHeight = paletteBounds.Height - PaletteHeaderHeight - 12f;
-            float trackHeight = viewableHeight;
-            float scrollMaxVirtual = maxToolboxContentHeight - trackHeight;
-            if (trackHeight > 0f && scrollMaxVirtual > 0f) {
-                float viewRatio = trackHeight / maxToolboxContentHeight;
-                float thumbHeight = Math.Max(25f, trackHeight * viewRatio);
-                float scrollableTrack = trackHeight - thumbHeight;
-                if (scrollableTrack > 0f) {
-                    float deltaY = e.Y - toolboxScrollbarDragStartY;
-                    float ratio = scrollMaxVirtual / scrollableTrack;
-                    toolboxVirtualScrollY = Math.Clamp(toolboxScrollbarDragStartScrollY - (deltaY * ratio), -scrollMaxVirtual, 0f);
-                    Invalidate();
-                }
+            float updatedScrollY = ComputeDragScrollY(
+                toolboxVirtualScrollY,
+                toolboxScrollbarDragStartScrollY,
+                toolboxScrollbarDragStartY,
+                e.Y,
+                viewableHeight,
+                maxToolboxContentHeight);
+            if (updatedScrollY != toolboxVirtualScrollY) {
+                toolboxVirtualScrollY = updatedScrollY;
+                Invalidate();
             }
             return;
         }
@@ -1724,7 +1608,26 @@ public class SkiaMapperControl : SKControl {
         isDraggingToolboxScrollbar = false;
         isResizingLeft = false;
         isResizingRight = false;
-        isDraggingDestinationScrollbar = false;
+    }
+
+    internal static float ComputeDragScrollY(
+        float currentScrollY,
+        float dragStartScrollY,
+        float dragStartY,
+        float mouseY,
+        float trackHeight,
+        float maxContentHeight) {
+        float scrollMaxVirtual = maxContentHeight - trackHeight;
+        if (trackHeight <= 0f || scrollMaxVirtual <= 0f) return currentScrollY;
+
+        float viewRatio = trackHeight / maxContentHeight;
+        float thumbHeight = Math.Max(25f, trackHeight * viewRatio);
+        float scrollableTrack = trackHeight - thumbHeight;
+        if (scrollableTrack <= 0f) return currentScrollY;
+
+        float deltaY = mouseY - dragStartY;
+        float ratio = scrollMaxVirtual / scrollableTrack;
+        return Math.Clamp(dragStartScrollY - (deltaY * ratio), -scrollMaxVirtual, 0f);
     }
 
     private SKPoint GetSourceEndpointLocation(ConnectionEndpoint source) {
@@ -1934,33 +1837,6 @@ public class SkiaMapperControl : SKControl {
             }
         } catch (Exception ex) {
             ErrorHelper.HandleException(ex, "Failed to load mapping project");
-        }
-        return false;
-    }
-
-    private bool TryToggleNodeExpansion(SchemaNode node, float contentMouseY, float mouseX, float treeLeftX, int currentDepth, ref float currentY) {
-        float nodeHeight = 22f;
-        float rowHeight = nodeHeight + 4f;
-
-        if (contentMouseY >= currentY && contentMouseY <= currentY + nodeHeight) {
-            float indentSpacing = 15f;
-            float glyphHitLeft = treeLeftX + 6f + (currentDepth * indentSpacing);
-            float glyphHitRight = glyphHitLeft + 20f;
-
-            if (node.Children != null && node.Children.Count > 0 && mouseX >= glyphHitLeft && mouseX <= glyphHitRight) {
-                node.IsExpanded = !node.IsExpanded;
-                return true;
-            }
-            return false;
-        }
-
-        currentY += rowHeight;
-        if (node.IsExpanded && node.Children != null) {
-            foreach (var child in node.Children) {
-                if (TryToggleNodeExpansion(child, contentMouseY, mouseX, treeLeftX, currentDepth + 1, ref currentY)) {
-                    return true;
-                }
-            }
         }
         return false;
     }

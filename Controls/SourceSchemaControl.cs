@@ -18,7 +18,6 @@ namespace SkiaMapper.Controls {
     public class SourceSchemaControl : SKControl {
         #region Events & Callbacks
         public event EventHandler<string>? SourcePathChanged;
-        public event EventHandler<string>? LogMessageRequested;
         public event EventHandler? SourceSchemaReloaded;
 
         // Event raised when the user starts dragging a connection wire from a source tree node or PDF marked region
@@ -1251,20 +1250,18 @@ namespace SkiaMapper.Controls {
             }
 
             if (isDraggingSourceScrollbar) {
-                float viewableHeight = GetTreeViewableHeight(Height);
-                float trackHeight = viewableHeight - 8f;
-                float scrollMaxVirtual = maxSourceContentHeight - trackHeight;
-                if (trackHeight > 0f && scrollMaxVirtual > 0f) {
-                    float viewRatio = trackHeight / maxSourceContentHeight;
-                    float thumbHeight = Math.Max(25f, trackHeight * viewRatio);
-                    float scrollableTrack = trackHeight - thumbHeight;
-                    if (scrollableTrack > 0f) {
-                        float deltaY = e.Y - scrollbarDragStartY;
-                        float ratio = scrollMaxVirtual / scrollableTrack;
-                        sourceVirtualScrollY = Math.Clamp(scrollbarDragStartScrollY - (deltaY * ratio), -scrollMaxVirtual, 0f);
-                        Invalidate();
-                        this.Parent?.Invalidate();
-                    }
+                float trackHeight = GetTreeViewableHeight(Height) - 8f;
+                float updatedScrollY = SkiaMapperControl.ComputeDragScrollY(
+                    sourceVirtualScrollY,
+                    scrollbarDragStartScrollY,
+                    scrollbarDragStartY,
+                    e.Y,
+                    trackHeight,
+                    maxSourceContentHeight);
+                if (updatedScrollY != sourceVirtualScrollY) {
+                    sourceVirtualScrollY = updatedScrollY;
+                    Invalidate();
+                    this.Parent?.Invalidate();
                 }
             }
         }
