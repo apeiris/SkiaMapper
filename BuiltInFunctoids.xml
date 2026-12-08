@@ -121,6 +121,30 @@
       ]]>
 		</ScriptTemplate>
 	</Functoid>
+	<Functoid name="CheckNotEqual" catId="3" Id="301">
+		<MethodNameFormat>CheckNotEqual({0}, {1})</MethodNameFormat>
+		<ScriptTemplate>
+			<![CDATA[
+            public bool CheckNotEqual(string valueToCompare, string constantValue) {
+                string a = (valueToCompare ?? string.Empty).Trim();
+                string b = (constantValue ?? string.Empty).Trim();
+                if (string.IsNullOrEmpty(b)) return !string.IsNullOrEmpty(a);
+                if (string.IsNullOrEmpty(a)) return false;
+                return !a.Equals(b, StringComparison.OrdinalIgnoreCase);
+            }
+      ]]>
+		</ScriptTemplate>
+	</Functoid>
+	<Functoid name="IfElse" catId="3" Id="302">
+		<MethodNameFormat>IfElse({0}, {1}, {2})</MethodNameFormat>
+		<ScriptTemplate>
+			<![CDATA[
+            public string IfElse(bool condition, string trueValue, string falseValue) {
+                return condition ? (trueValue ?? string.Empty) : (falseValue ?? string.Empty);
+            }
+      ]]>
+		</ScriptTemplate>
+	</Functoid>
 
 	<Functoid name="Add Days" catId="4" Id="300" >
 		<MethodNameFormat>DateTime.Parse({0}).AddDays({1}).ToString("yyyy-MM-dd")</MethodNameFormat>

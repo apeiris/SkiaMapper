@@ -6,6 +6,7 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Windows.Forms;
 
@@ -352,13 +353,36 @@ public class DestinationSchemaControl : SKControl {
    
 
     private void BrowseDestinationFile() {
-        using var ofd = new OpenFileDialog { Filter = "XML Files (*.xml)|*.xml|All Files (*.*)|*.*", Title = "Select Destination Target XML Schema" };
+        string filter = "XML & EDI Files (*.xml;*.edi;*.txt)|*.xml;*.edi;*.txt|XML Files (*.xml)|*.xml|EDI Files (*.edi;*.txt)|*.edi;*.txt|All Files (*.*)|*.*";
+        using var ofd = new OpenFileDialog { Filter = filter, Title = "Select Destination Target XML or EDI Schema" };
         if (ofd.ShowDialog() == DialogResult.OK) {
-            _destinationPath = ofd.FileName;
-            DestinationPathChanged?.Invoke(this, ofd.FileName);
+            string filePath = ofd.FileName;
+
+            if (filePath.EndsWith(".edi", StringComparison.OrdinalIgnoreCase) || filePath.EndsWith(".txt", StringComparison.OrdinalIgnoreCase)) {
+                try {
+                    OopFactory.X12.Parsing.X12Parser parser = new();
+                    using Stream reader = new FileStream(filePath, FileMode.Open, FileAccess.Read);
+                    var interchanges = parser.ParseMultiple(reader);
+                    var firstInterchange = interchanges.FirstOrDefault();
+                    if (firstInterchange == null) {
+                        MessageBox.Show("No EDI interchanges were found in the selected file.", "EDI Parse Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return;
+                    }
+                    string xml = firstInterchange.Serialize();
+                    filePath = Path.ChangeExtension(filePath, ".xml");
+                    File.WriteAllText(filePath, xml);
+                    MainForm.LogSink?.Invoke($"Saved converted EDI XML: {filePath}", "INFO", nameof(BrowseDestinationFile));
+                } catch (Exception ex) {
+                    MessageBox.Show($"Failed to parse EDI file:\n{ex.Message}", "EDI Parse Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
+                }
+            }
+
+            _destinationPath = filePath;
+            DestinationPathChanged?.Invoke(this, filePath);
             try {
-                _destinationRoot = MainForm.LoadSchemaFromFile(ofd.FileName);
-                MainForm.LogSink?.Invoke($"Loaded destination schema: {ofd.FileName}", "INFO", nameof(BrowseDestinationFile));
+                _destinationRoot = MainForm.LoadSchemaFromFile(filePath);
+                MainForm.LogSink?.Invoke($"Loaded destination schema: {filePath}", "INFO", nameof(BrowseDestinationFile));
                 DestinationSchemaReloaded?.Invoke(this, EventArgs.Empty);
             } catch (Exception ex) {
                 MessageBox.Show($"Failed to load schema:\n{ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);

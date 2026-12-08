@@ -10,6 +10,7 @@ using System.Linq;
 using System.Reflection;
 using System.Text;
 using System.Windows.Forms;
+using System.Xml.Linq;
 
 namespace SkiaMapper.Services {
     /// <summary>
@@ -22,6 +23,7 @@ namespace SkiaMapper.Services {
         private readonly Dictionary<Guid, Dictionary<int, string>> _instanceFallbackParameterCache;
         private readonly Dictionary<Guid, PdfMarkedRegion> _regionsById;
         private readonly HashSet<Guid> _loopParentIds;
+        private Dictionary<string, int> _schemaOrderMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
 
         public XsltMapGenerator(
             ObservableCollection<FunctoidInstance> activeFunctoids,
@@ -168,6 +170,7 @@ namespace SkiaMapper.Services {
 
 
         private string CompileXsltPayload() {
+            _schemaOrderMap = BuildDestinationSchemaOrderMap(MainForm.DestinationPath);
             var sb = new StringBuilder();
             sb.AppendLine("<?xml version=\"1.0\" encoding=\"utf-8\"?>");
 
@@ -228,7 +231,17 @@ namespace SkiaMapper.Services {
                 }
 
                 string sourceExpr = TraceSourceEndpoint(connection.Source, out bool isFunctoidCall);
-                currentNode.ValueExpression = sourceExpr;
+                if (isFunctoidCall && connection.Source?.Type == ConnectionEndpointType.Functoid && connection.Source.FunctoidInstanceId.HasValue) {
+                    var srcFunctoid = _activeFunctoids.FirstOrDefault(f => f.Id == connection.Source.FunctoidInstanceId.Value);
+                    string? srcScript = srcFunctoid?.CustomScriptBody ?? srcFunctoid?.Definition?.ScriptTemplate;
+                    if (IsBoolReturnFunctoid(srcScript)) {
+                        currentNode.ConditionExpression = sourceExpr;
+                    } else {
+                        currentNode.ValueExpression = sourceExpr;
+                    }
+                } else {
+                    currentNode.ValueExpression = sourceExpr;
+                }
 
                 Guid? pdfLoopParentId = FindPdfLoopParentId(connection.Source);
                 if (pdfLoopParentId.HasValue) {
@@ -237,7 +250,8 @@ namespace SkiaMapper.Services {
                     if (string.IsNullOrEmpty(loopTargetNode.LoopSourcePath)) {
                         loopTargetNode.LoopSourcePath = pdfLoopXPath;
                     }
-                } else if (path.Contains("Loop") || (connection.Source != null && connection.Source.NodePath != null && connection.Source.NodePath.Contains("Loop"))) {
+                } else if (string.IsNullOrEmpty(currentNode.ConditionExpression) &&
+                           (path.Contains("Loop") || (connection.Source != null && connection.Source.NodePath != null && connection.Source.NodePath.Contains("Loop")))) {
                     string rawPath = string.Empty;
 
                     if (connection.Source?.Type == ConnectionEndpointType.SourceNode) {
@@ -273,8 +287,8 @@ namespace SkiaMapper.Services {
                 }
             }
 
-            foreach (var child in rootNode.Children.Values) {
-                RenderNodeRecursive(child, sb, 2, null);
+            foreach (var child in OrderChildrenBySchema(rootNode.Children.Values, string.Empty, string.Empty)) {
+                RenderNodeRecursive(child, sb, 2, null, string.Empty);
             }
 
             sb.AppendLine("  </xsl:template>");
@@ -318,8 +332,11 @@ namespace SkiaMapper.Services {
         }
 
 
-        private void RenderNodeRecursive(XsltTreeNode node, StringBuilder sb, int indentLevel, string activeLoopPath = null) {
+        private void RenderNodeRecursive(XsltTreeNode node, StringBuilder sb, int indentLevel, string? activeLoopPath = null, string? parentSchemaPath = null) {
             string indent = new string(' ', indentLevel * 2);
+            string currentSchemaPath = string.IsNullOrEmpty(parentSchemaPath)
+                ? node.Name
+                : $"{parentSchemaPath}/{node.Name}";
 
             bool hasLoop = !string.IsNullOrEmpty(node.LoopSourcePath);
             string currentLoopPath = hasLoop ? node.LoopSourcePath : activeLoopPath;
@@ -347,13 +364,33 @@ namespace SkiaMapper.Services {
                 indent = new string(' ', indentLevel * 2);
             }
 
+            bool hasCondition = !string.IsNullOrEmpty(node.ConditionExpression);
+            if (hasCondition) {
+                string condExpr = node.ConditionExpression!;
+                if (!string.IsNullOrEmpty(currentLoopPath) && currentLoopPath != "//") {
+                    string prefix = currentLoopPath.TrimEnd('/') + "/";
+                    if (prefix.Length > 1 && condExpr.Contains(prefix)) {
+                        condExpr = condExpr.Replace(prefix, "");
+                    }
+                }
+                sb.AppendLine($"{indent}<xsl:if test=\"{condExpr}\">");
+                indentLevel++;
+                indent = new string(' ', indentLevel * 2);
+            }
+
             ParseLiteralElementName(node.Name, out string elemName, out string? loopIdAttr);
             string openAttrs = loopIdAttr != null
                 ? $" LoopId=\"{System.Security.SecurityElement.Escape(loopIdAttr)}\""
                 : string.Empty;
 
-            var attributeChildren = node.Children.Values.Where(c => c.IsAttribute).ToList();
-            var elementChildren = node.Children.Values.Where(c => !c.IsAttribute).ToList();
+            var attributeChildren = OrderChildrenBySchema(
+                node.Children.Values.Where(c => c.IsAttribute),
+                currentSchemaPath,
+                elemName);
+            var elementChildren = OrderChildrenBySchema(
+                node.Children.Values.Where(c => !c.IsAttribute),
+                currentSchemaPath,
+                elemName);
 
             if (elementChildren.Count == 0 && attributeChildren.Count == 0) {
                 if (!string.IsNullOrEmpty(node.ValueExpression)) {
@@ -383,14 +420,20 @@ namespace SkiaMapper.Services {
                 sb.AppendLine($"{indent}<{elemName}{openAttrs}>");
 
                 foreach (var attrChild in attributeChildren) {
-                    RenderNodeRecursive(attrChild, sb, indentLevel + 1, currentLoopPath);
+                    RenderNodeRecursive(attrChild, sb, indentLevel + 1, currentLoopPath, currentSchemaPath);
                 }
 
                 foreach (var elemChild in elementChildren) {
-                    RenderNodeRecursive(elemChild, sb, indentLevel + 1, currentLoopPath);
+                    RenderNodeRecursive(elemChild, sb, indentLevel + 1, currentLoopPath, currentSchemaPath);
                 }
 
                 sb.AppendLine($"{indent}</{elemName}>");
+            }
+
+            if (hasCondition) {
+                indentLevel--;
+                indent = new string(' ', indentLevel * 2);
+                sb.AppendLine($"{indent}</xsl:if>");
             }
 
             if (hasLoop) {
@@ -398,6 +441,74 @@ namespace SkiaMapper.Services {
                 indent = new string(' ', indentLevel * 2);
                 sb.AppendLine($"{indent}</xsl:for-each>");
             }
+        }
+
+        private List<XsltTreeNode> OrderChildrenBySchema(IEnumerable<XsltTreeNode> children, string parentSchemaPath, string parentElementName) {
+            var indexed = children.Select((node, idx) => (node, idx)).ToList();
+            if (indexed.Count <= 1) return indexed.Select(x => x.node).ToList();
+
+            bool allNumberedSubElements = !string.IsNullOrEmpty(parentElementName) &&
+                indexed.All(x =>
+                    x.node.Name.StartsWith(parentElementName, StringComparison.OrdinalIgnoreCase) &&
+                    x.node.Name.Length > parentElementName.Length &&
+                    char.IsDigit(x.node.Name[parentElementName.Length]));
+
+            return indexed
+                .OrderBy(x => {
+                    string fullKey = string.IsNullOrEmpty(parentSchemaPath)
+                        ? x.node.Name
+                        : $"{parentSchemaPath}/{x.node.Name}";
+                    if (_schemaOrderMap.TryGetValue(fullKey, out int schemaIdx)) {
+                        return (0, schemaIdx, string.Empty, x.idx);
+                    }
+                    if (allNumberedSubElements) {
+                        return (1, 0, x.node.Name, x.idx);
+                    }
+                    return (2, 0, string.Empty, x.idx);
+                })
+                .Select(x => x.node)
+                .ToList();
+        }
+
+        private static Dictionary<string, int> BuildDestinationSchemaOrderMap(string? destinationPath) {
+            var orderMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            if (string.IsNullOrWhiteSpace(destinationPath) || !File.Exists(destinationPath)) {
+                return orderMap;
+            }
+
+            try {
+                var doc = XDocument.Load(destinationPath);
+                if (doc.Root == null) return orderMap;
+
+                int seq = 0;
+                void Walk(XElement elem, string parentPath) {
+                    string segName = elem.Name.LocalName;
+                    if (segName.Equals("Loop", StringComparison.OrdinalIgnoreCase)) {
+                        string? loopId = elem.Attribute("LoopId")?.Value?.Trim();
+                        if (!string.IsNullOrEmpty(loopId)) {
+                            segName = $"Loop [{loopId}]";
+                        }
+                    }
+
+                    string fullPath = string.IsNullOrEmpty(parentPath) ? segName : $"{parentPath}/{segName}";
+                    orderMap.TryAdd(fullPath, seq++);
+
+                    foreach (var attr in elem.Attributes()) {
+                        string attrPath = $"{fullPath}/@{attr.Name.LocalName}";
+                        orderMap.TryAdd(attrPath, seq++);
+                    }
+
+                    foreach (var child in elem.Elements()) {
+                        Walk(child, fullPath);
+                    }
+                }
+
+                Walk(doc.Root, string.Empty);
+            } catch {
+                // Non-XML or unreadable destination schema falls back to numbered/insertion order.
+            }
+
+            return orderMap;
         }
 
         private static void ParseLiteralElementName(string rawName, out string elementName, out string? loopIdAttr) {
@@ -436,6 +547,7 @@ namespace SkiaMapper.Services {
             public bool IsAttribute { get; set; } = false;
             public Dictionary<string, XsltTreeNode> Children { get; } = new Dictionary<string, XsltTreeNode>();
             public string? ValueExpression { get; set; }
+            public string? ConditionExpression { get; set; }
             public string? LoopSourcePath { get; set; }
         }
 
@@ -493,6 +605,8 @@ namespace SkiaMapper.Services {
                             argumentExpressions.Add("5");
                         } else if (IsNumericParameterSlot(targetFunctoid.CustomScriptBody ?? targetFunctoid.Definition?.ScriptTemplate, slotIndex)) {
                             argumentExpressions.Add("0");
+                        } else if (IsBoolParameterSlot(targetFunctoid.CustomScriptBody ?? targetFunctoid.Definition?.ScriptTemplate, slotIndex)) {
+                            argumentExpressions.Add("false()");
                         } else if (IsXPathNodeIteratorSlot(targetFunctoid.CustomScriptBody ?? targetFunctoid.Definition?.ScriptTemplate, slotIndex)) {
                             argumentExpressions.Add("/..");
                         } else {
@@ -648,6 +762,32 @@ namespace SkiaMapper.Services {
                 return wrapperSb.ToString();
             } catch {
                 return scriptBody;
+            }
+        }
+
+        private static bool IsBoolReturnFunctoid(string? scriptBody) {
+            if (string.IsNullOrWhiteSpace(scriptBody)) return false;
+            try {
+                var tree = CSharpSyntaxTree.ParseText($"class __FunctoidHost {{\n{scriptBody}\n}}");
+                var method = tree.GetRoot().DescendantNodes().OfType<MethodDeclarationSyntax>().FirstOrDefault();
+                if (method == null) return false;
+                string retType = method.ReturnType.ToString().Trim();
+                return retType is "bool" or "Boolean" or "System.Boolean";
+            } catch {
+                return false;
+            }
+        }
+
+        private static bool IsBoolParameterSlot(string? scriptBody, int slotIndex) {
+            if (string.IsNullOrWhiteSpace(scriptBody) || slotIndex < 0) return false;
+            try {
+                var tree = CSharpSyntaxTree.ParseText($"class __FunctoidHost {{\n{scriptBody}\n}}");
+                var method = tree.GetRoot().DescendantNodes().OfType<MethodDeclarationSyntax>().FirstOrDefault();
+                if (method == null || slotIndex >= method.ParameterList.Parameters.Count) return false;
+                string typeName = method.ParameterList.Parameters[slotIndex].Type?.ToString().Trim() ?? string.Empty;
+                return typeName is "bool" or "Boolean" or "System.Boolean";
+            } catch {
+                return false;
             }
         }
 
