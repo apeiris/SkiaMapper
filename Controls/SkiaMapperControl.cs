@@ -93,10 +93,9 @@ public class SkiaMapperControl : SKControl {
 
     private float toolboxVirtualScrollY = 0f;
     private float maxToolboxContentHeight = 0f;
-
-#pragma warning disable CS0414
     private bool isDraggingToolboxScrollbar = false;
-#pragma warning restore CS0414
+    private float toolboxScrollbarDragStartY = 0f;
+    private float toolboxScrollbarDragStartScrollY = 0f;
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public SchemaNode? SourceRoot {
@@ -1360,6 +1359,8 @@ public class SkiaMapperControl : SKControl {
                 SKRect scrollHitRect = new SKRect(trackLeft - 4f, trackTop, paletteBounds.Right, trackTop + viewableHeight);
                 if (scrollHitRect.Contains(e.X, e.Y)) {
                     isDraggingToolboxScrollbar = true;
+                    toolboxScrollbarDragStartY = e.Y;
+                    toolboxScrollbarDragStartScrollY = toolboxVirtualScrollY;
                     Capture = true;
                     return;
                 }
@@ -1520,6 +1521,24 @@ public class SkiaMapperControl : SKControl {
 
         if (draggingPaletteFunctoid != null || dragSource != null) {
             Invalidate();
+            return;
+        }
+
+        if (isDraggingToolboxScrollbar) {
+            float viewableHeight = paletteBounds.Height - PaletteHeaderHeight - 12f;
+            float trackHeight = viewableHeight;
+            float scrollMaxVirtual = maxToolboxContentHeight - trackHeight;
+            if (trackHeight > 0f && scrollMaxVirtual > 0f) {
+                float viewRatio = trackHeight / maxToolboxContentHeight;
+                float thumbHeight = Math.Max(25f, trackHeight * viewRatio);
+                float scrollableTrack = trackHeight - thumbHeight;
+                if (scrollableTrack > 0f) {
+                    float deltaY = e.Y - toolboxScrollbarDragStartY;
+                    float ratio = scrollMaxVirtual / scrollableTrack;
+                    toolboxVirtualScrollY = Math.Clamp(toolboxScrollbarDragStartScrollY - (deltaY * ratio), -scrollMaxVirtual, 0f);
+                    Invalidate();
+                }
+            }
             return;
         }
 
@@ -1702,6 +1721,7 @@ public class SkiaMapperControl : SKControl {
 
         draggingCanvasInstance = null;
         isDraggingPalette = false;
+        isDraggingToolboxScrollbar = false;
         isResizingLeft = false;
         isResizingRight = false;
         isDraggingDestinationScrollbar = false;

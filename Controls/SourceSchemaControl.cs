@@ -1081,8 +1081,8 @@ namespace SkiaMapper.Controls {
                 float trackLeft = Width - scrollbarWidth - 4f;
                 float trackTop = HeaderHeight + 4f;
                 float trackHeight = viewableHeight - 8f;
-                SKRect trackRect = new SKRect(trackLeft, trackTop, trackLeft + scrollbarWidth, trackTop + trackHeight);
-                if (trackRect.Contains(e.X, e.Y)) {
+                SKRect trackHitRect = new SKRect(trackLeft - 4f, trackTop, Width, trackTop + trackHeight);
+                if (trackHitRect.Contains(e.X, e.Y)) {
                     isDraggingSourceScrollbar = true;
                     scrollbarDragStartY = e.Y;
                     scrollbarDragStartScrollY = sourceVirtualScrollY;
@@ -1254,12 +1254,17 @@ namespace SkiaMapper.Controls {
                 float viewableHeight = GetTreeViewableHeight(Height);
                 float trackHeight = viewableHeight - 8f;
                 float scrollMaxVirtual = maxSourceContentHeight - trackHeight;
-                float deltaY = e.Y - scrollbarDragStartY;
-                float scrollableTrack = trackHeight - 25f;
-                if (scrollableTrack > 0) {
-                    float ratio = scrollMaxVirtual / scrollableTrack;
-                    sourceVirtualScrollY = Math.Clamp(scrollbarDragStartScrollY - (deltaY * ratio), -scrollMaxVirtual, 0f);
-                    Invalidate();
+                if (trackHeight > 0f && scrollMaxVirtual > 0f) {
+                    float viewRatio = trackHeight / maxSourceContentHeight;
+                    float thumbHeight = Math.Max(25f, trackHeight * viewRatio);
+                    float scrollableTrack = trackHeight - thumbHeight;
+                    if (scrollableTrack > 0f) {
+                        float deltaY = e.Y - scrollbarDragStartY;
+                        float ratio = scrollMaxVirtual / scrollableTrack;
+                        sourceVirtualScrollY = Math.Clamp(scrollbarDragStartScrollY - (deltaY * ratio), -scrollMaxVirtual, 0f);
+                        Invalidate();
+                        this.Parent?.Invalidate();
+                    }
                 }
             }
         }

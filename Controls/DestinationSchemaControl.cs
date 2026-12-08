@@ -495,8 +495,8 @@ public class DestinationSchemaControl : SKControl {
             float trackLeft = Width - scrollbarWidth - 4f;
             float trackTop = HeaderHeight + 4f;
             float trackHeight = viewableHeight - 8f;
-            SKRect trackRect = new SKRect(trackLeft, trackTop, trackLeft + scrollbarWidth, trackTop + trackHeight);
-            if (trackRect.Contains(e.X, e.Y)) {
+            SKRect trackHitRect = new SKRect(trackLeft - 4f, trackTop, Width, trackTop + trackHeight);
+            if (trackHitRect.Contains(e.X, e.Y)) {
                 isDraggingDestinationScrollbar = true;
                 scrollbarDragStartY = e.Y;
                 scrollbarDragStartScrollY = destinationVirtualScrollY;
@@ -523,6 +523,35 @@ public class DestinationSchemaControl : SKControl {
                 }
                 NodeClicked?.Invoke(this, matchedPath);
             }
+        }
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e) {
+        base.OnMouseMove(e);
+        if (isDraggingDestinationScrollbar) {
+            float viewableHeight = Height - HeaderHeight;
+            float trackHeight = viewableHeight - 8f;
+            float scrollMaxVirtual = maxDestinationContentHeight - trackHeight;
+            if (trackHeight > 0f && scrollMaxVirtual > 0f) {
+                float viewRatio = trackHeight / maxDestinationContentHeight;
+                float thumbHeight = Math.Max(25f, trackHeight * viewRatio);
+                float scrollableTrack = trackHeight - thumbHeight;
+                if (scrollableTrack > 0f) {
+                    float deltaY = e.Y - scrollbarDragStartY;
+                    float ratio = scrollMaxVirtual / scrollableTrack;
+                    destinationVirtualScrollY = Math.Clamp(scrollbarDragStartScrollY - (deltaY * ratio), -scrollMaxVirtual, 0f);
+                    Invalidate();
+                    this.Parent?.Invalidate();
+                }
+            }
+        }
+    }
+
+    protected override void OnMouseUp(MouseEventArgs e) {
+        base.OnMouseUp(e);
+        if (isDraggingDestinationScrollbar) {
+            isDraggingDestinationScrollbar = false;
+            Capture = false;
         }
     }
 
