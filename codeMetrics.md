@@ -77,5 +77,15 @@ Tracks codebase size across iterations.
       <td align="right">64</td>
       <td align="right">54,870.7 KB (~53.6 MB)</td>
     </tr>
+    <tr>
+      <td align="left">2026-12-08</td>
+      <td align="left"><code>f648bd5</code></td>
+      <td align="left">refactor: remove dead destination panel code and deduplicate scrollbar drag logic</td>
+      <td align="right">26</td>
+      <td align="right">8,102</td>
+      <td align="right">10,513</td>
+      <td align="right">64</td>
+      <td align="right">54,863.0 KB (~53.6 MB)</td>
+    </tr>
   </tbody>
 </table>
