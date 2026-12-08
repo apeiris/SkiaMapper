@@ -31,7 +31,7 @@ public class DestinationSchemaControl : SKControl {
         get => _destinationRoot;
         set {
             _destinationRoot = value;
-            _destinationNodeYCache.Clear();
+            RebuildNodeYCache();
             Invalidate();
         }
     }
@@ -229,8 +229,41 @@ public class DestinationSchemaControl : SKControl {
                string.Equals(element.Name, segment, StringComparison.Ordinal);
     }
 
+    private void RebuildNodeYCache() {
+        _destinationNodeYCache.Clear();
+        if (_destinationRoot == null) {
+            maxDestinationContentHeight = 0f;
+            return;
+        }
+        float currentY = 0f;
+        maxDestinationContentHeight = PopulateNodeYCacheRecursive(_destinationRoot, ref currentY, "");
+    }
+
+    private float PopulateNodeYCacheRecursive(SchemaNode node, ref float currentY, string parentPath) {
+        const float nodeHeight = 22f;
+        float totalBranchHeight = nodeHeight + 4f;
+
+        string currentPath = string.IsNullOrEmpty(parentPath) ? node.Name : $"{parentPath}/{node.Name}";
+        float contentCenterY = currentY + (nodeHeight / 2f);
+        node.LastRenderedY = contentCenterY;
+        node.LastRenderedHeight = nodeHeight;
+        _destinationNodeYCache[currentPath] = contentCenterY;
+
+        currentY += nodeHeight + 4f;
+
+        if (node.IsExpanded && node.Children != null) {
+            foreach (var child in node.Children) {
+                totalBranchHeight += PopulateNodeYCacheRecursive(child, ref currentY, currentPath);
+            }
+        }
+        return totalBranchHeight;
+    }
+
     public float? GetNodeWorkspaceY(string nodePath) {
         if (string.IsNullOrEmpty(nodePath)) return null;
+        if (_destinationNodeYCache.Count == 0 && _destinationRoot != null) {
+            RebuildNodeYCache();
+        }
         if (_destinationNodeYCache.TryGetValue(nodePath, out float contentY)) {
             return HeaderHeight + 8f + destinationVirtualScrollY + contentY;
         }
