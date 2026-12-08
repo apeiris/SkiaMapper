@@ -30,6 +30,7 @@ public class SkiaMapperControl : SKControl {
     // --- Segregated Sub-Control ---
     public SourceSchemaControl SourcePanelControl { get; private set; }
     public DestinationSchemaControl DestinationPanelControl { get; private set; }
+    private PaletteOverlayControl? _paletteOverlay;
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public SchemaNode? DestinationRoot {
@@ -250,6 +251,10 @@ public class SkiaMapperControl : SKControl {
         };
 
         this.Controls.Add(DestinationPanelControl);
+
+        _paletteOverlay = new PaletteOverlayControl(this);
+        this.Controls.Add(_paletteOverlay);
+        SyncPaletteOverlayBounds();
     }
 
     private void ClearDestinationNodeMapping(string nodePath) {
@@ -383,6 +388,39 @@ public class SkiaMapperControl : SKControl {
             DestinationPanelControl.Location = new System.Drawing.Point(rightLeft, 0);
             DestinationPanelControl.Size = new System.Drawing.Size((int)rightTreeWidth, Height);
         }
+        SyncPaletteOverlayBounds();
+    }
+
+    protected override void OnInvalidated(InvalidateEventArgs e) {
+        base.OnInvalidated(e);
+        _paletteOverlay?.Invalidate();
+    }
+
+    private void SyncPaletteOverlayBounds() {
+        if (_paletteOverlay == null) return;
+        float currentHeight = isPaletteExpanded ? expandedPaletteHeight : PaletteHeaderHeight;
+        paletteBounds = new SKRect(paletteBounds.Left, paletteBounds.Top, paletteBounds.Right, paletteBounds.Top + currentHeight);
+
+        int left = (int)Math.Floor(paletteBounds.Left);
+        int top = (int)Math.Floor(paletteBounds.Top);
+        int width = Math.Max(1, (int)Math.Ceiling(paletteBounds.Width) + 1);
+        int height = Math.Max(1, (int)Math.Ceiling(currentHeight) + 1);
+
+        if (_paletteOverlay.Left != left || _paletteOverlay.Top != top ||
+            _paletteOverlay.Width != width || _paletteOverlay.Height != height) {
+            _paletteOverlay.Bounds = new Rectangle(left, top, width, height);
+            using var path = new System.Drawing.Drawing2D.GraphicsPath();
+            const int d = 12;
+            path.AddArc(0, 0, d, d, 180, 90);
+            path.AddArc(width - d, 0, d, d, 270, 90);
+            path.AddArc(width - d, height - d, d, d, 0, 90);
+            path.AddArc(0, height - d, d, d, 90, 90);
+            path.CloseFigure();
+            var oldRegion = _paletteOverlay.Region;
+            _paletteOverlay.Region = new Region(path);
+            oldRegion?.Dispose();
+        }
+        _paletteOverlay.BringToFront();
     }
 
     private void OnCanvasStructureChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e) {
@@ -641,8 +679,7 @@ public class SkiaMapperControl : SKControl {
         canvas.DrawRect(centerLeft, 0, centerRight - centerLeft, h, bgPaint);
         RenderActiveGridFunctoids(canvas, centerLeft);
 
-        // 2. Floating Tool Palette Window
-        RenderFunctoidToolPalette(canvas);
+        // 2. Floating Tool Palette Window is rendered by _paletteOverlay in front of all child panels
 
         // 3. Layout Splitter Bars
         bgPaint.Color = SKColors.DarkGray;
@@ -1301,6 +1338,7 @@ public class SkiaMapperControl : SKControl {
 
                 case var loc when loc.X > paletteBounds.Right - 28f:
                     isPaletteExpanded = !isPaletteExpanded;
+                    SyncPaletteOverlayBounds();
                     Invalidate();
                     return;
 
@@ -1493,6 +1531,7 @@ public class SkiaMapperControl : SKControl {
             float newTop = e.Y - paletteDragOffset.Y;
 
             paletteBounds = new SKRect(newLeft, newTop, newLeft + width, newTop + height);
+            SyncPaletteOverlayBounds();
             Invalidate();
             return;
         }
@@ -1513,6 +1552,7 @@ public class SkiaMapperControl : SKControl {
             }
 
             PerformLayout();
+            SyncPaletteOverlayBounds();
             Invalidate();
             return;
         } else if (isResizingRight) {
@@ -1813,6 +1853,7 @@ public class SkiaMapperControl : SKControl {
                 isPaletteExpanded = state.IsPaletteExpanded;
                 showOutputChecked = state.ShowOutputChecked;
                 PerformLayout();
+                SyncPaletteOverlayBounds();
 
                 if (!string.IsNullOrWhiteSpace(state.SourceSchemaPath) && File.Exists(state.SourceSchemaPath)) {
                     if (state.SourceSchemaPath.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase)) {
@@ -2000,4 +2041,48 @@ public class SkiaMapperControl : SKControl {
     }
 
     #endregion
+
+    private sealed class PaletteOverlayControl : SKControl {
+        private readonly SkiaMapperControl _owner;
+
+        public PaletteOverlayControl(SkiaMapperControl owner) {
+            _owner = owner;
+            DoubleBuffered = true;
+            SetStyle(ControlStyles.Selectable, false);
+        }
+
+        protected override void OnPaintSurface(SKPaintSurfaceEventArgs e) {
+            base.OnPaintSurface(e);
+            var canvas = e.Surface.Canvas;
+            var bounds = _owner.paletteBounds;
+            canvas.Clear(SKColors.Transparent);
+            canvas.Save();
+            canvas.Translate(-bounds.Left, -bounds.Top);
+            _owner.RenderFunctoidToolPalette(canvas);
+            canvas.Restore();
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e) {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left) return;
+
+            var parentArgs = new MouseEventArgs(e.Button, e.Clicks, e.X + Left, e.Y + Top, e.Delta);
+            _owner.ProcessLeftClickToolPalette(parentArgs);
+
+            if (_owner.isDraggingPalette || _owner.isDraggingToolboxScrollbar || _owner.draggingPaletteFunctoid != null) {
+                Capture = false;
+                _owner.Capture = true;
+            }
+
+            _owner.SyncPaletteOverlayBounds();
+            Invalidate();
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e) {
+            base.OnMouseWheel(e);
+            var parentArgs = new MouseEventArgs(e.Button, e.Clicks, e.X + Left, e.Y + Top, e.Delta);
+            _owner.OnMouseWheel(parentArgs);
+            Invalidate();
+        }
+    }
 }
