@@ -106,6 +106,7 @@ namespace SkiaMapper.Controls {
         private SKPoint _regionDrawStart;
         private SKPoint _regionDrawCurrent;
         private ContextMenuStrip? _regionContextMenu;
+        private ToolStripMenuItem? _promoteToTableItem;
 
         private bool IsPdfSourceFile =>
             !string.IsNullOrWhiteSpace(_sourcePath) &&
@@ -180,6 +181,17 @@ namespace SkiaMapper.Controls {
             var toggleLoopItem = new ToolStripMenuItem("Toggle Repeating Loop (Iterations)");
             toggleLoopItem.Click += (s, e) => ToggleContextRegionLoop();
             _regionContextMenu.Items.Add(toggleLoopItem);
+
+            _promoteToTableItem = new ToolStripMenuItem("Promote to Table");
+            _promoteToTableItem.Click += (s, e) => PromoteContextRegionToTable();
+            _regionContextMenu.Items.Add(_promoteToTableItem);
+
+            _regionContextMenu.Opening += (s, e) => {
+                var region = _markedRegions.FirstOrDefault(r => r.Id == _contextRegionId);
+                if (_promoteToTableItem != null) {
+                    _promoteToTableItem.Enabled = region != null && !region.IsTable && !region.ParentRegionId.HasValue;
+                }
+            };
 
             var addChildItem = new ToolStripMenuItem("Add Child Field Inside");
             addChildItem.Click += (s, e) => {
@@ -1357,6 +1369,31 @@ namespace SkiaMapper.Controls {
 
             region.IsLoop = !region.IsLoop;
             MarkedRegionsChanged?.Invoke(this, EventArgs.Empty);
+            Invalidate();
+            this.Parent?.Invalidate();
+        }
+
+        private void PromoteContextRegionToTable() {
+            if (!_contextRegionId.HasValue) return;
+            var region = _markedRegions.FirstOrDefault(r => r.Id == _contextRegionId.Value);
+            if (region == null || region.IsTable || region.ParentRegionId.HasValue) return;
+
+            region.IsTable = true;
+            if (string.IsNullOrWhiteSpace(region.Name) ||
+                region.Name.StartsWith("Field_", StringComparison.OrdinalIgnoreCase)) {
+                region.Name = GenerateUniqueTableName();
+            }
+
+            using (new WaitCursorScope()) {
+                try {
+                    region.ExtractedText = _pdfAdapter.ExtractTextFromRegion(_sourcePath, region, out _);
+                } catch (Exception ex) {
+                    MainForm.LogSink?.Invoke($"PDF table extraction failed for {region.Name}: {ex.Message}", "WARN", nameof(PromoteContextRegionToTable));
+                }
+            }
+
+            MarkedRegionsChanged?.Invoke(this, EventArgs.Empty);
+            MainForm.LogSink?.Invoke($"Promoted PDF field '{region.Name}' to Table", "INFO", nameof(PromoteContextRegionToTable));
             Invalidate();
             this.Parent?.Invalidate();
         }
