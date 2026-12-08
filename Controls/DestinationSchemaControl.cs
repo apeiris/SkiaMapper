@@ -18,6 +18,8 @@ public class DestinationSchemaControl : SKControl {
     public event EventHandler<string>? LogMessageRequested;
     public event EventHandler? DestinationSchemaReloaded;
     public event EventHandler<string>? NodeClicked;
+    public event EventHandler<string>? SetConstantRequested;
+    public event EventHandler<string>? ClearMappingRequested;
     #endregion
 
     #region Fields & Properties
@@ -68,6 +70,8 @@ public class DestinationSchemaControl : SKControl {
     private readonly SKFont _headerButtonFont = new(SKTypeface.FromFamilyName("Segoe UI", SKFontStyleWeight.Bold, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright), 12f);
     private readonly SKFont _headerTitleFont = new(SKTypeface.FromFamilyName("Segoe UI", SKFontStyleWeight.Bold, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright), 11f);
     private SKTypeface? iconTypeface;
+    private ContextMenuStrip? _nodeContextMenu;
+    private string? _contextTargetNodePath;
     #endregion
 
     public DestinationSchemaControl() {
@@ -84,6 +88,30 @@ public class DestinationSchemaControl : SKControl {
                 iconTypeface = SKTypeface.FromStream(stream);
             }
         } catch { }
+
+        InitializeNodeContextMenu();
+    }
+
+    private void InitializeNodeContextMenu() {
+        _nodeContextMenu = new ContextMenuStrip();
+
+        var setConstantItem = new ToolStripMenuItem("Set Constant Value...");
+        setConstantItem.Click += (s, e) => {
+            if (!string.IsNullOrEmpty(_contextTargetNodePath)) {
+                SetConstantRequested?.Invoke(this, _contextTargetNodePath);
+            }
+        };
+
+        var clearMappingItem = new ToolStripMenuItem("Clear Mapping");
+        clearMappingItem.Click += (s, e) => {
+            if (!string.IsNullOrEmpty(_contextTargetNodePath)) {
+                ClearMappingRequested?.Invoke(this, _contextTargetNodePath);
+            }
+        };
+
+        _nodeContextMenu.Items.Add(setConstantItem);
+        _nodeContextMenu.Items.Add(new ToolStripSeparator());
+        _nodeContextMenu.Items.Add(clearMappingItem);
     }
 
     public float? GetNodeWorkspaceY(string nodePath) {
@@ -302,6 +330,11 @@ public class DestinationSchemaControl : SKControl {
 
             string matchedPath = string.Empty;
             if (FindNodePathAtPosition(_destinationRoot, contentMouseY, "", ref matchedPath)) {
+                if (e.Button == MouseButtons.Right) {
+                    _contextTargetNodePath = matchedPath;
+                    _nodeContextMenu?.Show(this, e.Location);
+                    return;
+                }
                 NodeClicked?.Invoke(this, matchedPath);
             }
         }
