@@ -23,12 +23,14 @@ namespace SkiaMapper.Services {
         private readonly Dictionary<Guid, Dictionary<int, string>> _instanceFallbackParameterCache;
         private readonly Dictionary<Guid, PdfMarkedRegion> _regionsById;
         private readonly HashSet<Guid> _loopParentIds;
+        private readonly List<DestinationConstant> _destinationConstants;
         private Dictionary<string, int> _schemaOrderMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
 
         public XsltMapGenerator(
             ObservableCollection<FunctoidInstance> activeFunctoids,
             ObservableCollection<MappingConnection> connections,
-            IEnumerable<PdfMarkedRegion>? markedRegions = null) {
+            IEnumerable<PdfMarkedRegion>? markedRegions = null,
+            IEnumerable<DestinationConstant>? destinationConstants = null) {
             _activeFunctoids = activeFunctoids ?? throw new ArgumentNullException(nameof(activeFunctoids));
             _connections = connections ?? throw new ArgumentNullException(nameof(connections));
             _instanceFallbackParameterCache = new Dictionary<Guid, Dictionary<int, string>>();
@@ -40,15 +42,14 @@ namespace SkiaMapper.Services {
                 .Select(r => r.Id)
                 .Concat(_regionsById.Values.Where(r => r.ParentRegionId.HasValue).Select(r => r.ParentRegionId!.Value))
                 .ToHashSet();
+            _destinationConstants = (destinationConstants ?? Enumerable.Empty<DestinationConstant>())
+                .Where(c => c != null && !string.IsNullOrWhiteSpace(c.NodePath))
+                .ToList();
         }
 
-
-
-       
-
         public void GenerateAndSaveMap() {
-            if (_connections.Count == 0) {
-                MessageBox.Show("The workspace canvas contains no connections to compile.", "XSLT Engine Notice", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            if (_connections.Count == 0 && _destinationConstants.Count == 0) {
+                MessageBox.Show("The workspace canvas contains no connections or destination constants to compile.", "XSLT Engine Notice", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
             try {
@@ -192,6 +193,9 @@ namespace SkiaMapper.Services {
                 AddValidPrefix(conn.Source?.NodePath, discoveredPrefixes);
                 AddValidPrefix(conn.Target?.NodePath, discoveredPrefixes);
             }
+            foreach (var dc in _destinationConstants) {
+                AddValidPrefix(dc.NodePath, discoveredPrefixes);
+            }
 
             foreach (var prefix in discoveredPrefixes) {
                 sb.AppendLine($"                xmlns:{prefix}=\"http://tempuri.org/{prefix}\"");
@@ -287,6 +291,22 @@ namespace SkiaMapper.Services {
                 }
             }
 
+            foreach (var dc in _destinationConstants) {
+                string[] segments = dc.NodePath.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
+                var currentNode = rootNode;
+                foreach (var rawSegment in segments) {
+                    string segment = rawSegment.Trim();
+                    bool isAttr = segment.StartsWith("@");
+                    if (!currentNode.Children.TryGetValue(segment, out var child)) {
+                        child = new XsltTreeNode { Name = segment, IsAttribute = isAttr };
+                        currentNode.Children[segment] = child;
+                    }
+                    currentNode = child;
+                }
+                currentNode.IsConstant = true;
+                currentNode.ConstantValue = dc.Value ?? string.Empty;
+            }
+
             foreach (var child in OrderChildrenBySchema(rootNode.Children.Values, string.Empty, string.Empty)) {
                 RenderNodeRecursive(child, sb, 2, null, string.Empty);
             }
@@ -344,7 +364,9 @@ namespace SkiaMapper.Services {
             if (node.IsAttribute) {
                 string attrName = SanitizeXmlName(node.Name.TrimStart('@'));
                 sb.AppendLine($"{indent}<xsl:attribute name=\"{attrName}\">");
-                if (!string.IsNullOrEmpty(node.ValueExpression)) {
+                if (node.IsConstant) {
+                    sb.AppendLine($"{indent}  <xsl:text>{EscapeXmlText(node.ConstantValue ?? string.Empty)}</xsl:text>");
+                } else if (!string.IsNullOrEmpty(node.ValueExpression)) {
                     string expr = node.ValueExpression;
                     if (!string.IsNullOrEmpty(activeLoopPath) && activeLoopPath != "//") {
                         string prefix = activeLoopPath.TrimEnd('/') + "/";
@@ -393,7 +415,10 @@ namespace SkiaMapper.Services {
                 elemName);
 
             if (elementChildren.Count == 0 && attributeChildren.Count == 0) {
-                if (!string.IsNullOrEmpty(node.ValueExpression)) {
+                if (node.IsConstant) {
+                    string escapedConst = EscapeXmlText(node.ConstantValue ?? string.Empty);
+                    sb.AppendLine($"{indent}<{elemName}{openAttrs}>{escapedConst}</{elemName}>");
+                } else if (!string.IsNullOrEmpty(node.ValueExpression)) {
                     string expr = node.ValueExpression;
                     if (!string.IsNullOrEmpty(currentLoopPath) && currentLoopPath != "//") {
                         string prefix = currentLoopPath.TrimEnd('/') + "/";
@@ -421,6 +446,10 @@ namespace SkiaMapper.Services {
 
                 foreach (var attrChild in attributeChildren) {
                     RenderNodeRecursive(attrChild, sb, indentLevel + 1, currentLoopPath, currentSchemaPath);
+                }
+
+                if (node.IsConstant && elementChildren.Count == 0) {
+                    sb.AppendLine($"{indent}  <xsl:text>{EscapeXmlText(node.ConstantValue ?? string.Empty)}</xsl:text>");
                 }
 
                 foreach (var elemChild in elementChildren) {
@@ -542,11 +571,17 @@ namespace SkiaMapper.Services {
             }
             return sb.ToString();
         }
+        private static string EscapeXmlText(string text) {
+            return System.Security.SecurityElement.Escape(text) ?? string.Empty;
+        }
+
         private class XsltTreeNode {
             public string Name { get; set; } = "";
             public bool IsAttribute { get; set; } = false;
             public Dictionary<string, XsltTreeNode> Children { get; } = new Dictionary<string, XsltTreeNode>();
             public string? ValueExpression { get; set; }
+            public bool IsConstant { get; set; } = false;
+            public string? ConstantValue { get; set; }
             public string? ConditionExpression { get; set; }
             public string? LoopSourcePath { get; set; }
         }

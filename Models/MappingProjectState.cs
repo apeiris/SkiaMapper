@@ -28,6 +28,10 @@ namespace SkiaMapper.Models {
         [XmlArrayItem("PdfMarkedRegion")]
         public List<PdfMarkedRegion> PdfMarkedRegions { get; set; } = new();
 
+        [XmlArray("DestinationConstants")]
+        [XmlArrayItem("DestinationConstant")]
+        public List<DestinationConstant> DestinationConstants { get; set; } = new();
+
         [XmlElement("LeftTreeWidth")]
         public float LeftTreeWidth { get; set; }
 
@@ -84,5 +88,13 @@ namespace SkiaMapper.Models {
 
         [XmlElement("DestinationScrollY")]
         public float DestinationScrollY { get; set; }
+    }
+
+    public class DestinationConstant {
+        [XmlAttribute("NodePath")]
+        public string NodePath { get; set; } = string.Empty;
+
+        [XmlElement("Value")]
+        public string Value { get; set; } = string.Empty;
     }
 }

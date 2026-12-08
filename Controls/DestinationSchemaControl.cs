@@ -9,6 +9,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Windows.Forms;
+using System.Xml;
 
 namespace SkiaMapper.Controls;
 
@@ -61,6 +62,7 @@ public class DestinationSchemaControl : SKControl {
     private float scrollbarDragStartScrollY = 0f;
 
     private readonly Dictionary<string, float> _destinationNodeYCache = [];
+    private readonly Dictionary<string, string> _nodeConstants = new(StringComparer.Ordinal);
 
     private SKRect destinationFileEllipsisRect;
     private SKRect destinationFileViewRect;
@@ -112,6 +114,119 @@ public class DestinationSchemaControl : SKControl {
         _nodeContextMenu.Items.Add(setConstantItem);
         _nodeContextMenu.Items.Add(new ToolStripSeparator());
         _nodeContextMenu.Items.Add(clearMappingItem);
+    }
+
+    public string? GetNodeConstant(string nodePath) {
+        if (string.IsNullOrEmpty(nodePath)) return null;
+        return _nodeConstants.TryGetValue(nodePath, out var value) ? value : null;
+    }
+
+    public void SetNodeConstant(string nodePath, string? value) {
+        if (string.IsNullOrEmpty(nodePath)) return;
+        if (value == null) {
+            if (_nodeConstants.Remove(nodePath)) {
+                Invalidate();
+            }
+        } else {
+            _nodeConstants[nodePath] = value;
+            Invalidate();
+        }
+    }
+
+    public List<DestinationConstant> GetAllConstants() {
+        return _nodeConstants
+            .Select(kvp => new DestinationConstant { NodePath = kvp.Key, Value = kvp.Value })
+            .ToList();
+    }
+
+    public void SetConstants(IEnumerable<DestinationConstant>? constants) {
+        _nodeConstants.Clear();
+        if (constants != null) {
+            foreach (var c in constants) {
+                if (!string.IsNullOrEmpty(c.NodePath)) {
+                    _nodeConstants[c.NodePath] = c.Value ?? string.Empty;
+                }
+            }
+        }
+        Invalidate();
+    }
+
+    public void ClearAllConstants() {
+        if (_nodeConstants.Count > 0) {
+            _nodeConstants.Clear();
+            Invalidate();
+        }
+    }
+
+    public void UpdateDestinationXmlConstant(string nodePath, string? value) {
+        string activeDestPath = !string.IsNullOrWhiteSpace(_destinationPath) ? _destinationPath : MainForm.DestinationPath;
+        if (string.IsNullOrWhiteSpace(activeDestPath) || !File.Exists(activeDestPath)) return;
+        if (string.IsNullOrWhiteSpace(nodePath)) return;
+
+        try {
+            var doc = new XmlDocument { PreserveWhitespace = true };
+            doc.Load(activeDestPath);
+            if (doc.DocumentElement == null) return;
+
+            // Do not mutate W3C XSD schema definitions directly
+            if (doc.DocumentElement.LocalName == "schema" ||
+                doc.DocumentElement.NamespaceURI == "http://www.w3.org/2001/XMLSchema") {
+                return;
+            }
+
+            string[] segments = nodePath.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
+            if (segments.Length == 0 || !XmlElementMatchesSegment(doc.DocumentElement, segments[0].Trim())) {
+                return;
+            }
+
+            var targetElements = new List<XmlElement>();
+            bool isAttributeTarget = segments[^1].Trim().StartsWith("@", StringComparison.Ordinal);
+            int lastElementIndex = isAttributeTarget ? segments.Length - 2 : segments.Length - 1;
+            CollectMatchingElements(doc.DocumentElement, segments, 1, lastElementIndex, targetElements);
+
+            if (targetElements.Count == 0) return;
+
+            string newValue = value ?? string.Empty;
+            if (isAttributeTarget) {
+                string attrName = segments[^1].Trim().Substring(1);
+                foreach (var elem in targetElements) {
+                    elem.SetAttribute(attrName, newValue);
+                }
+            } else {
+                foreach (var elem in targetElements) {
+                    bool hasChildElements = elem.ChildNodes.OfType<XmlElement>().Any();
+                    if (!hasChildElements) {
+                        elem.InnerText = newValue;
+                    }
+                }
+            }
+
+            doc.Save(activeDestPath);
+            MainForm.LogSink?.Invoke($"Updated destination XML constant at {nodePath} in {Path.GetFileName(activeDestPath)}", "INFO", nameof(UpdateDestinationXmlConstant));
+        } catch (Exception ex) {
+            MainForm.LogSink?.Invoke($"Failed to update destination XML for {nodePath}: {ex.Message}", "ERROR", nameof(UpdateDestinationXmlConstant));
+        }
+    }
+
+    private static void CollectMatchingElements(XmlElement current, string[] segments, int nextSegmentIndex, int lastElementIndex, List<XmlElement> results) {
+        if (nextSegmentIndex > lastElementIndex) {
+            results.Add(current);
+            return;
+        }
+
+        string segment = segments[nextSegmentIndex].Trim();
+        foreach (var child in current.ChildNodes.OfType<XmlElement>()) {
+            if (XmlElementMatchesSegment(child, segment)) {
+                CollectMatchingElements(child, segments, nextSegmentIndex + 1, lastElementIndex, results);
+            }
+        }
+    }
+
+    private static bool XmlElementMatchesSegment(XmlElement element, string segment) {
+        string loopId = element.GetAttribute("LoopId");
+        string displayName = !string.IsNullOrEmpty(loopId) ? $"Loop [{loopId}]" : element.Name;
+        return string.Equals(displayName, segment, StringComparison.Ordinal) ||
+               string.Equals(element.Name, segment, StringComparison.Ordinal);
     }
 
     public float? GetNodeWorkspaceY(string nodePath) {
@@ -255,6 +370,12 @@ public class DestinationSchemaControl : SKControl {
         float totalBranchHeight = nodeHeight + 4f;
 
         string currentPath = string.IsNullOrEmpty(parentPath) ? node.Name : $"{parentPath}/{node.Name}";
+        bool hasConstant = _nodeConstants.TryGetValue(currentPath, out string? constantValue);
+        if (hasConstant) {
+            nodeBoxPaint.Color = new SKColor(255, 250, 235);
+            nodeBorderPaint.Color = new SKColor(217, 155, 38);
+        }
+
         float contentCenterY = currentY + (nodeHeight / 2f);
         node.LastRenderedY = contentCenterY;
         node.LastRenderedHeight = nodeHeight;
@@ -268,9 +389,41 @@ public class DestinationSchemaControl : SKControl {
         canvas.DrawRoundRect(rowRect, 2f, 2f, nodeBoxPaint);
         canvas.DrawRoundRect(rowRect, 2f, 2f, nodeBorderPaint);
 
+        if (hasConstant) {
+            using var accentPaint = new SKPaint { Color = new SKColor(217, 119, 6), Style = SKPaintStyle.Fill };
+            canvas.DrawRect(new SKRect(rowRect.Left, rowRect.Top, rowRect.Left + 3.5f, rowRect.Bottom), accentPaint);
+        }
+
         string expandGlyph = node.Children.Count > 0 ? (node.IsExpanded ? "▼ " : "► ") : "  ";
         float textStartX = 4f + 6f + (currentDepth * indentSpacing);
-        canvas.DrawText($"{expandGlyph}{node.Name}", textStartX, screenRowTop + 16f, font, textPaint);
+        string labelText = $"{expandGlyph}{node.Name}";
+        canvas.DrawText(labelText, textStartX, screenRowTop + 16f, font, textPaint);
+
+        if (hasConstant) {
+            string rawPreview = (constantValue ?? string.Empty).Replace("\r", " ").Replace("\n", " ");
+            if (rawPreview.Length > 24) {
+                rawPreview = rawPreview.Substring(0, 23) + "…";
+            }
+            string badgeText = $"= \"{rawPreview}\"";
+            float nameWidth = font.MeasureText(labelText);
+            using var badgeFont = new SKFont(SKTypeface.Default, 11f);
+            float badgeTextWidth = badgeFont.MeasureText(badgeText);
+            float badgeLeft = textStartX + nameWidth + 8f;
+            float maxBadgeRight = rowRect.Right - 4f;
+            if (badgeLeft + 14f < maxBadgeRight) {
+                float badgeRight = Math.Min(badgeLeft + badgeTextWidth + 10f, maxBadgeRight);
+                SKRect badgeRect = new SKRect(badgeLeft, screenRowTop + 3f, badgeRight, screenRowTop + nodeHeight - 3f);
+                using var badgeBg = new SKPaint { Color = new SKColor(254, 243, 199), Style = SKPaintStyle.Fill, IsAntialias = true };
+                using var badgeBorder = new SKPaint { Color = new SKColor(217, 119, 6), Style = SKPaintStyle.Stroke, StrokeWidth = 1f, IsAntialias = true };
+                using var badgeTextPaint = new SKPaint { Color = new SKColor(146, 64, 14), IsAntialias = true };
+                canvas.DrawRoundRect(badgeRect, 3f, 3f, badgeBg);
+                canvas.DrawRoundRect(badgeRect, 3f, 3f, badgeBorder);
+                canvas.Save();
+                canvas.ClipRect(new SKRect(badgeRect.Left + 4f, badgeRect.Top, badgeRect.Right - 4f, badgeRect.Bottom));
+                canvas.DrawText(badgeText, badgeRect.Left + 5f, screenRowTop + 15f, badgeFont, badgeTextPaint);
+                canvas.Restore();
+            }
+        }
         canvas.Restore();
 
         currentY += nodeHeight + 4f;

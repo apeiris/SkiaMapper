@@ -256,7 +256,8 @@ public class SkiaMapperControl : SKControl {
         var incoming = Connections
             .Where(c => c.Target?.Type == ConnectionEndpointType.DestinationNode && c.Target.NodePath == nodePath)
             .ToList();
-        if (incoming.Count == 0) return;
+        bool hadConstant = DestinationPanelControl.GetNodeConstant(nodePath) != null;
+        if (incoming.Count == 0 && !hadConstant) return;
 
         foreach (var conn in incoming) {
             Connections.Remove(conn);
@@ -276,26 +277,19 @@ public class SkiaMapperControl : SKControl {
             }
         }
 
+        if (hadConstant) {
+            DestinationPanelControl.SetNodeConstant(nodePath, null);
+            DestinationPanelControl.UpdateDestinationXmlConstant(nodePath, null);
+        }
+
+        isCanvasDirty = true;
         Invalidate();
     }
 
     private void PromptAndAttachConstantToDestination(string nodePath) {
         if (string.IsNullOrWhiteSpace(nodePath)) return;
 
-        var existingConn = Connections.FirstOrDefault(c =>
-            c.Target?.Type == ConnectionEndpointType.DestinationNode &&
-            c.Target.NodePath == nodePath);
-
-        FunctoidInstance? existingConstFunctoid = null;
-        string initialValue = string.Empty;
-        if (existingConn?.Source?.Type == ConnectionEndpointType.Functoid && existingConn.Source.FunctoidInstanceId.HasValue) {
-            existingConstFunctoid = ActiveFunctoids.FirstOrDefault(f =>
-                f.Id == existingConn.Source.FunctoidInstanceId.Value &&
-                f.Definition?.Name == "String Constant");
-            if (existingConstFunctoid != null) {
-                initialValue = ExtractConstantReturnValue(existingConstFunctoid.CustomScriptBody);
-            }
-        }
+        string initialValue = DestinationPanelControl.GetNodeConstant(nodePath) ?? string.Empty;
 
         string leafName = nodePath.Split('/').LastOrDefault() ?? nodePath;
         using var dialog = new Form {
@@ -343,104 +337,21 @@ public class SkiaMapperControl : SKControl {
         if (dialog.ShowDialog(this.FindForm()) != DialogResult.OK) return;
 
         string constantValue = textBox.Text ?? string.Empty;
-        string escapedLiteral = constantValue
-            .Replace("\\", "\\\\")
-            .Replace("\"", "\\\"")
-            .Replace("\r", "\\r")
-            .Replace("\n", "\\n");
 
-        if (existingConstFunctoid != null) {
-            string methodName = !string.IsNullOrWhiteSpace(existingConstFunctoid.CustomMethodName)
-                ? existingConstFunctoid.CustomMethodName
-                : BuildUniqueConstantMethodName(leafName);
-            existingConstFunctoid.CustomMethodName = methodName;
-            existingConstFunctoid.CustomScriptBody = $"public string {methodName}() {{\n    return \"{escapedLiteral}\";\n}}";
-            isCanvasDirty = true;
-            Invalidate();
-            return;
-        }
-
-        if (existingConn != null) {
-            Connections.Remove(existingConn);
-        }
-
-        var constDef = AvailableFunctoids
-            .FirstOrDefault(f => f.Name == "String Constant")
-            ?? new FunctoidDefinition {
-                Id = 130,
-                CategoryId = 1,
-                Name = "String Constant",
-                MethodNameFormat = "\"{0}\"",
-                InputParametersCount = 0
-            };
-
-        string uniqueMethod = BuildUniqueConstantMethodName(leafName);
-        float centerWidth = Math.Max(200f, Width - leftTreeWidth - rightTreeWidth);
-        float targetY = DestinationPanelControl.GetNodeWorkspaceY(nodePath) ?? (Height / 2f);
-        float blockX = Math.Max(12f, centerWidth - 130f);
-        float blockY = Math.Clamp(targetY - 18f, 40f, Math.Max(40f, Height - 44f));
-
-        var newConst = new FunctoidInstance {
-            Id = Guid.NewGuid(),
-            X = blockX,
-            Y = blockY,
-            Width = 110f,
-            Height = 36f,
-            Definition = constDef,
-            CustomMethodName = uniqueMethod,
-            CustomScriptBody = $"public string {uniqueMethod}() {{\n    return \"{escapedLiteral}\";\n}}"
-        };
-        ActiveFunctoids.Add(newConst);
-
-        Connections.Add(new MappingConnection {
-            Source = new ConnectionEndpoint {
-                Type = ConnectionEndpointType.Functoid,
-                FunctoidInstanceId = newConst.Id,
-                NodePath = string.Empty,
-                InputIndex = 0
-            },
-            Target = new ConnectionEndpoint {
-                Type = ConnectionEndpointType.DestinationNode,
-                NodePath = nodePath,
-                InputIndex = 0
-            }
-        });
+        // Replace any existing incoming wire to this destination node so the constant is unambiguous
+        ClearDestinationNodeMapping(nodePath);
+        DestinationPanelControl.SetNodeConstant(nodePath, constantValue);
+        DestinationPanelControl.UpdateDestinationXmlConstant(nodePath, constantValue);
+        isCanvasDirty = true;
 
         MainForm.LogSink?.Invoke($"Set constant '{constantValue}' on {nodePath}", "MAP", nameof(PromptAndAttachConstantToDestination));
         Invalidate();
     }
 
-    private string BuildUniqueConstantMethodName(string leafName) {
-        var sb = new System.Text.StringBuilder("Const_");
-        foreach (char c in leafName) {
-            sb.Append(char.IsLetterOrDigit(c) || c == '_' ? c : '_');
-        }
-        string baseName = sb.ToString();
-        string candidate = baseName;
-        int suffix = 2;
-        while (ActiveFunctoids.Any(f => string.Equals(f.CustomMethodName, candidate, StringComparison.OrdinalIgnoreCase))) {
-            candidate = $"{baseName}_{suffix++}";
-        }
-        return candidate;
-    }
-
-    private static string ExtractConstantReturnValue(string? scriptBody) {
-        if (string.IsNullOrWhiteSpace(scriptBody)) return string.Empty;
-        int firstQuote = scriptBody.IndexOf('"');
-        int lastQuote = scriptBody.LastIndexOf('"');
-        if (firstQuote >= 0 && lastQuote > firstQuote) {
-            return scriptBody.Substring(firstQuote + 1, lastQuote - firstQuote - 1)
-                .Replace("\\n", "\n")
-                .Replace("\\r", "\r")
-                .Replace("\\\"", "\"")
-                .Replace("\\\\", "\\");
-        }
-        return string.Empty;
-    }
-
     private void ResetCanvasState() {
         ActiveFunctoids.Clear();
         Connections.Clear();
+        DestinationPanelControl?.ClearAllConstants();
         dragSource = null;
         draggingCanvasInstance = null;
         selectedCanvasInstance = null;
@@ -485,7 +396,8 @@ public class SkiaMapperControl : SKControl {
                 var generator = new SkiaMapper.Services.XsltMapGenerator(
                     this.ActiveFunctoids,
                     this.Connections,
-                    this.SourcePanelControl?.MarkedRegions);
+                    this.SourcePanelControl?.MarkedRegions,
+                    this.DestinationPanelControl?.GetAllConstants());
                 generator.GenerateAndSaveMap();
 
                 var xslt = new XslCompiledTransform();
@@ -1733,6 +1645,12 @@ public class SkiaMapperControl : SKControl {
                         Source = dragSource,
                         Target = dragTarget
                     });
+                    if (dragTarget.Type == ConnectionEndpointType.DestinationNode && !string.IsNullOrEmpty(dragTarget.NodePath)) {
+                        if (DestinationPanelControl?.GetNodeConstant(dragTarget.NodePath) != null) {
+                            DestinationPanelControl.SetNodeConstant(dragTarget.NodePath, null);
+                            DestinationPanelControl.UpdateDestinationXmlConstant(dragTarget.NodePath, null);
+                        }
+                    }
                 }
             }
 
@@ -1825,6 +1743,7 @@ public class SkiaMapperControl : SKControl {
             ActiveFunctoids = this.ActiveFunctoids.ToList(),
             Connections = this.Connections.ToList(),
             PdfMarkedRegions = this.SourcePanelControl?.MarkedRegions.ToList() ?? new(),
+            DestinationConstants = this.DestinationPanelControl?.GetAllConstants() ?? new(),
             LeftTreeWidth = this.leftTreeWidth,
             RightTreeWidth = this.rightTreeWidth,
             PaletteLeft = this.paletteBounds.Left,
@@ -1914,6 +1833,8 @@ public class SkiaMapperControl : SKControl {
                     DestinationPanelControl.DestinationPath = state.DestinationSchemaPath;
                     DestinationRoot = MainForm.LoadSchemaFromFile(state.DestinationSchemaPath);
                 }
+
+                DestinationPanelControl?.SetConstants(state.DestinationConstants);
 
                 ActiveFunctoids.Clear();
                 if (state.ActiveFunctoids != null) {

@@ -42,6 +42,14 @@ namespace SkiaMapper.Roslyn {
                 }
             }
 
+            if (projectState.DestinationConstants != null) {
+                foreach (var dc in projectState.DestinationConstants) {
+                    if (!string.IsNullOrEmpty(dc.NodePath)) {
+                        outputs[dc.NodePath] = dc.Value ?? string.Empty;
+                    }
+                }
+            }
+
             return outputs;
         }
 
