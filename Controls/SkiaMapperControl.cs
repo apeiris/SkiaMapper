@@ -44,6 +44,9 @@ public class SkiaMapperControl : SKControl {
         }
     }
 
+    public bool IsDestinationModified => DestinationPanelControl?.IsDestinationModified ?? false;
+    public bool SaveDestinationDocument() => DestinationPanelControl?.SaveDestinationDocument() ?? true;
+
     // Panel Dimension Metrics (Splitters)
     private float leftTreeWidth = 280f;
     private float rightTreeWidth = 280f;
@@ -365,11 +368,19 @@ public class SkiaMapperControl : SKControl {
     }
 
     private void SyncConnectedSourcePaths() {
-        if (SourcePanelControl == null) return;
-        var sourcePaths = Connections
-            .Where(c => c.Source?.Type == ConnectionEndpointType.SourceNode && !string.IsNullOrEmpty(c.Source.NodePath))
-            .Select(c => c.Source.NodePath);
-        SourcePanelControl.SetConnectedNodePaths(sourcePaths);
+        if (SourcePanelControl != null) {
+            var sourcePaths = Connections
+                .Where(c => c.Source?.Type == ConnectionEndpointType.SourceNode && !string.IsNullOrEmpty(c.Source.NodePath))
+                .Select(c => c.Source.NodePath);
+            SourcePanelControl.SetConnectedNodePaths(sourcePaths);
+        }
+
+        if (DestinationPanelControl != null) {
+            var destPaths = Connections
+                .Where(c => c.Target?.Type == ConnectionEndpointType.DestinationNode && !string.IsNullOrEmpty(c.Target.NodePath))
+                .Select(c => c.Target.NodePath);
+            DestinationPanelControl.SetConnectedNodePaths(destPaths);
+        }
     }
 
     protected override void OnLayout(LayoutEventArgs levent) {
@@ -423,37 +434,6 @@ public class SkiaMapperControl : SKControl {
         SyncConnectedSourcePaths();
     }
 
-
-    private void CopyWebBrowserTextToClipboard(WebBrowser webBrowser) {
-
-        dynamic domDoc = webBrowser.Document?.DomDocument;
-        try {
-            // MSHTML exposes the original parsed MSXML DOM on XMLDocument
-            dynamic xmlDoc = domDoc.XMLDocument;
-            if (xmlDoc != null) {
-                string rawXml = xmlDoc.xml;
-                if (!string.IsNullOrWhiteSpace(rawXml)) {
-                    // Optional: Format with XDocument so indentation is consistent
-                    
-                    
-                    
-                    
-                    
-                    
-                    
-                    Clipboard.SetText(XDocument.Parse(rawXml).ToString());
-
-                }
-            }
-        } catch {
-            throw new Exception("Document is not XML");
-        }
-    }
-
-
-
-
-
     private void BtnExecuteTransform_Click(object? sender, EventArgs e) {
         try {
             using (new WaitCursorScope()) {
@@ -506,13 +486,9 @@ public class SkiaMapperControl : SKControl {
                     var viewerForm = new SkiaMapper.Forms.OutputViewerForm("POoutput.xml", "Transformed output");
                     var frm = this.FindForm();
                     viewerForm.Show(frm);
-                    WebBrowser? wb = viewerForm.Controls.OfType<WebBrowser>().FirstOrDefault();
-                    if (wb != null) {
-                        //   CopyWebBrowserTextToClipboard(wb);
-                        wb.DocumentCompleted += (s, e) => {
-                            CopyWebBrowserTextToClipboard(wb);
-                            MainForm.LogSink.Invoke("Output copied to Clipboard..", "INFO", nameof(BtnExecuteTransform_Click)  );
-                        };
+                    if (!string.IsNullOrEmpty(viewerForm.RawText)) {
+                        Clipboard.SetText(viewerForm.RawText);
+                        MainForm.LogSink?.Invoke("Output copied to Clipboard..", "INFO", nameof(BtnExecuteTransform_Click));
                     }
                 } catch (Exception ex) {
                     System.Diagnostics.Debug.WriteLine($"Failed to open output viewer form: {ex.Message}");
@@ -1674,6 +1650,37 @@ public class SkiaMapperControl : SKControl {
         return Math.Clamp(dragStartScrollY - (deltaY * ratio), -scrollMaxVirtual, 0f);
     }
 
+    internal static float PopulateNodeYCache(SchemaNode? root, Dictionary<string, float> cache) {
+        cache.Clear();
+        if (root == null) return 0f;
+        float currentY = 0f;
+        return PopulateNodeYCacheRecursive(root, cache, ref currentY, string.Empty);
+    }
+
+    private static float PopulateNodeYCacheRecursive(
+        SchemaNode node,
+        Dictionary<string, float> cache,
+        ref float currentY,
+        string parentPath) {
+        const float nodeHeight = 22f;
+        float totalBranchHeight = nodeHeight + 4f;
+
+        string currentPath = string.IsNullOrEmpty(parentPath) ? node.Name : $"{parentPath}/{node.Name}";
+        float contentCenterY = currentY + (nodeHeight / 2f);
+        node.LastRenderedY = contentCenterY;
+        node.LastRenderedHeight = nodeHeight;
+        cache[currentPath] = contentCenterY;
+
+        currentY += nodeHeight + 4f;
+
+        if (node.IsExpanded && node.Children != null) {
+            foreach (var child in node.Children) {
+                totalBranchHeight += PopulateNodeYCacheRecursive(child, cache, ref currentY, currentPath);
+            }
+        }
+        return totalBranchHeight;
+    }
+
     private SKPoint GetSourceEndpointLocation(ConnectionEndpoint source) {
         if (source == null) return SKPoint.Empty;
 
@@ -1803,8 +1810,9 @@ public class SkiaMapperControl : SKControl {
         using var waitCursor = new WaitCursorScope();
         try {
             using var reader = new StringReader(xmlContent);
+            using var xmlReader = XmlReader.Create(reader, new XmlReaderSettings { IgnoreWhitespace = false });
             var serializer = new XmlSerializer(typeof(MappingProjectState));
-            if (serializer.Deserialize(reader) is MappingProjectState state) {
+            if (serializer.Deserialize(xmlReader) is MappingProjectState state) {
                 loadedState = state;
                 if (state.LeftTreeWidth >= 150f) {
                     leftTreeWidth = state.LeftTreeWidth;
@@ -1874,6 +1882,9 @@ public class SkiaMapperControl : SKControl {
                     }
                 }
 
+                NormalizeLegacyX12DestinationPaths(DestinationRoot, Connections, state.DestinationConstants);
+                DestinationPanelControl?.SetConstants(state.DestinationConstants);
+
                 SyncConnectedSourcePaths();
                 isCanvasDirty = false;
                 Invalidate();
@@ -1883,6 +1894,46 @@ public class SkiaMapperControl : SKControl {
             ErrorHelper.HandleException(ex, "Failed to load mapping project");
         }
         return false;
+    }
+
+    private static void NormalizeLegacyX12DestinationPaths(
+        SchemaNode? destRoot,
+        IList<MappingConnection> connections,
+        IList<DestinationConstant>? constants) {
+        if (destRoot == null || !string.Equals(destRoot.Name, "Interchange", StringComparison.OrdinalIgnoreCase)) {
+            return;
+        }
+        var isaNode = destRoot.Children.FirstOrDefault(c =>
+            !c.IsAttribute && string.Equals(c.Name, "ISA", StringComparison.OrdinalIgnoreCase));
+        if (isaNode == null || !isaNode.Children.Any(c => !c.IsAttribute && string.Equals(c.Name, "FunctionGroup", StringComparison.OrdinalIgnoreCase))) {
+            return;
+        }
+
+        static string RewritePath(string path) {
+            if (string.IsNullOrEmpty(path)) return path;
+            if (!path.StartsWith("Interchange/", StringComparison.OrdinalIgnoreCase)) return path;
+            string rest = path.Substring("Interchange/".Length);
+            if (rest.StartsWith("@", StringComparison.Ordinal) ||
+                rest.Equals("ISA", StringComparison.OrdinalIgnoreCase) ||
+                rest.StartsWith("ISA/", StringComparison.OrdinalIgnoreCase)) {
+                return path;
+            }
+            return $"Interchange/ISA/{rest}";
+        }
+
+        foreach (var conn in connections) {
+            if (conn.Target?.Type == ConnectionEndpointType.DestinationNode && !string.IsNullOrEmpty(conn.Target.NodePath)) {
+                conn.Target.NodePath = RewritePath(conn.Target.NodePath);
+            }
+        }
+
+        if (constants != null) {
+            foreach (var dc in constants) {
+                if (!string.IsNullOrEmpty(dc.NodePath)) {
+                    dc.NodePath = RewritePath(dc.NodePath);
+                }
+            }
+        }
     }
 
     private void RehydrateFromXslt(string xsltPath) {

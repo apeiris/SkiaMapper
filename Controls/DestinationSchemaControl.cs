@@ -42,10 +42,20 @@ public class DestinationSchemaControl : SKControl {
     public string DestinationPath {
         get => _destinationPath;
         set {
+            if (!string.Equals(_destinationPath, value, StringComparison.OrdinalIgnoreCase)) {
+                _isDestinationModified = false;
+                _pendingDestinationXml = null;
+            }
             _destinationPath = value;
             Invalidate();
         }
     }
+
+    private bool _isDestinationModified = false;
+    private string? _pendingDestinationXml = null;
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool IsDestinationModified => _isDestinationModified;
 
     private float destinationVirtualScrollY = 0f;
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
@@ -63,6 +73,7 @@ public class DestinationSchemaControl : SKControl {
 
     private readonly Dictionary<string, float> _destinationNodeYCache = [];
     private readonly Dictionary<string, string> _nodeConstants = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _connectedNodePaths = new(StringComparer.Ordinal);
 
     private SKRect destinationFileEllipsisRect;
     private SKRect destinationFileViewRect;
@@ -166,14 +177,31 @@ public class DestinationSchemaControl : SKControl {
         }
     }
 
+    public void SetConnectedNodePaths(IEnumerable<string>? connectedPaths) {
+        _connectedNodePaths.Clear();
+        if (connectedPaths != null) {
+            foreach (var path in connectedPaths) {
+                if (!string.IsNullOrWhiteSpace(path)) {
+                    _connectedNodePaths.Add(path);
+                }
+            }
+        }
+        Invalidate();
+    }
+
     public void UpdateDestinationXmlConstant(string nodePath, string? value) {
         string activeDestPath = !string.IsNullOrWhiteSpace(_destinationPath) ? _destinationPath : MainForm.DestinationPath;
         if (string.IsNullOrWhiteSpace(activeDestPath) || !File.Exists(activeDestPath)) return;
         if (string.IsNullOrWhiteSpace(nodePath)) return;
 
         try {
-            var doc = new XmlDocument { PreserveWhitespace = true };
-            doc.Load(activeDestPath);
+            XmlDocument doc;
+            if (!string.IsNullOrEmpty(_pendingDestinationXml)) {
+                doc = new XmlDocument { PreserveWhitespace = true };
+                doc.LoadXml(_pendingDestinationXml);
+            } else {
+                doc = MainForm.LoadXmlDocumentWithFallback(activeDestPath, preserveWhitespace: true);
+            }
             if (doc.DocumentElement == null) return;
 
             // Do not mutate W3C XSD schema definitions directly
@@ -192,6 +220,18 @@ public class DestinationSchemaControl : SKControl {
             int lastElementIndex = isAttributeTarget ? segments.Length - 2 : segments.Length - 1;
             CollectMatchingElements(doc.DocumentElement, segments, 1, lastElementIndex, targetElements);
 
+            if (targetElements.Count == 0 &&
+                segments.Length >= 3 &&
+                string.Equals(segments[0].Trim(), "Interchange", StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(segments[1].Trim(), "ISA", StringComparison.OrdinalIgnoreCase) &&
+                !segments[2].Trim().StartsWith("ISA", StringComparison.OrdinalIgnoreCase)) {
+                var flatSegments = new string[segments.Length - 1];
+                flatSegments[0] = segments[0];
+                Array.Copy(segments, 2, flatSegments, 1, segments.Length - 2);
+                int flatLastIndex = isAttributeTarget ? flatSegments.Length - 2 : flatSegments.Length - 1;
+                CollectMatchingElements(doc.DocumentElement, flatSegments, 1, flatLastIndex, targetElements);
+            }
+
             if (targetElements.Count == 0) return;
 
             string newValue = value ?? string.Empty;
@@ -209,10 +249,46 @@ public class DestinationSchemaControl : SKControl {
                 }
             }
 
-            doc.Save(activeDestPath);
-            MainForm.LogSink?.Invoke($"Updated destination XML constant at {nodePath} in {Path.GetFileName(activeDestPath)}", "INFO", nameof(UpdateDestinationXmlConstant));
+            using var sw = new Utf8StringWriter();
+            doc.Save(sw);
+            _pendingDestinationXml = sw.ToString();
+            _isDestinationModified = true;
+            Invalidate();
+            MainForm.LogSink?.Invoke($"Modified destination XML constant at {nodePath} (unsaved)", "INFO", nameof(UpdateDestinationXmlConstant));
         } catch (Exception ex) {
             MainForm.LogSink?.Invoke($"Failed to update destination XML for {nodePath}: {ex.Message}", "ERROR", nameof(UpdateDestinationXmlConstant));
+        }
+    }
+
+    public bool SaveDestinationDocument() {
+        if (!_isDestinationModified || string.IsNullOrEmpty(_pendingDestinationXml)) {
+            return true;
+        }
+
+        string activeDestPath = !string.IsNullOrWhiteSpace(_destinationPath) ? _destinationPath : MainForm.DestinationPath;
+        if (string.IsNullOrWhiteSpace(activeDestPath)) {
+            using var sfd = new SaveFileDialog {
+                Filter = "XML Files (*.xml)|*.xml|All Files (*.*)|*.*",
+                Title = "Save Destination Document"
+            };
+            if (sfd.ShowDialog(this.FindForm()) != DialogResult.OK) {
+                return false;
+            }
+            activeDestPath = sfd.FileName;
+            _destinationPath = activeDestPath;
+            DestinationPathChanged?.Invoke(this, activeDestPath);
+        }
+
+        try {
+            File.WriteAllText(activeDestPath, _pendingDestinationXml, new System.Text.UTF8Encoding(false));
+            _isDestinationModified = false;
+            _pendingDestinationXml = null;
+            Invalidate();
+            MainForm.LogSink?.Invoke($"Saved destination document: {activeDestPath}", "INFO", nameof(SaveDestinationDocument));
+            return true;
+        } catch (Exception ex) {
+            MessageBox.Show($"Failed to save destination document:\n{ex.Message}", "Save Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return false;
         }
     }
 
@@ -238,33 +314,7 @@ public class DestinationSchemaControl : SKControl {
     }
 
     private void RebuildNodeYCache() {
-        _destinationNodeYCache.Clear();
-        if (_destinationRoot == null) {
-            maxDestinationContentHeight = 0f;
-            return;
-        }
-        float currentY = 0f;
-        maxDestinationContentHeight = PopulateNodeYCacheRecursive(_destinationRoot, ref currentY, "");
-    }
-
-    private float PopulateNodeYCacheRecursive(SchemaNode node, ref float currentY, string parentPath) {
-        const float nodeHeight = 22f;
-        float totalBranchHeight = nodeHeight + 4f;
-
-        string currentPath = string.IsNullOrEmpty(parentPath) ? node.Name : $"{parentPath}/{node.Name}";
-        float contentCenterY = currentY + (nodeHeight / 2f);
-        node.LastRenderedY = contentCenterY;
-        node.LastRenderedHeight = nodeHeight;
-        _destinationNodeYCache[currentPath] = contentCenterY;
-
-        currentY += nodeHeight + 4f;
-
-        if (node.IsExpanded && node.Children != null) {
-            foreach (var child in node.Children) {
-                totalBranchHeight += PopulateNodeYCacheRecursive(child, ref currentY, currentPath);
-            }
-        }
-        return totalBranchHeight;
+        maxDestinationContentHeight = SkiaMapperControl.PopulateNodeYCache(_destinationRoot, _destinationNodeYCache);
     }
 
     public float? GetNodeWorkspaceY(string nodePath) {
@@ -368,14 +418,21 @@ public class DestinationSchemaControl : SKControl {
 
         SKRect labelClipRect = new SKRect(0, 0, destinationFindRect.Left - 4f, HeaderHeight);
         string activeDestPath = !string.IsNullOrWhiteSpace(_destinationPath) ? _destinationPath : MainForm.DestinationPath;
-        string destLabelText = !string.IsNullOrWhiteSpace(activeDestPath)
+        string baseLabelText = !string.IsNullOrWhiteSpace(activeDestPath)
             ? $"Destination Document: {Path.GetFileName(activeDestPath)}"
             : "Destination Document";
+        string destLabelText = _isDestinationModified ? $"{baseLabelText} *" : baseLabelText;
 
         canvas.Save();
         canvas.ClipRect(labelClipRect);
+        float labelX = 12f;
+        if (_isDestinationModified) {
+            using var dirtyDotPaint = new SKPaint { Color = new SKColor(231, 76, 60), Style = SKPaintStyle.Fill, IsAntialias = true };
+            canvas.DrawCircle(10f, HeaderHeight / 2f, 3.5f, dirtyDotPaint);
+            labelX = 18f;
+        }
         using (var headerTextPaint = new SKPaint { Color = new SKColor(50, 65, 85), IsAntialias = true }) {
-            canvas.DrawText(destLabelText, 12f, 21f, _headerTitleFont, headerTextPaint);
+            canvas.DrawText(destLabelText, labelX, 21f, _headerTitleFont, headerTextPaint);
         }
         canvas.Restore();
 
@@ -422,6 +479,7 @@ public class DestinationSchemaControl : SKControl {
 
         string currentPath = string.IsNullOrEmpty(parentPath) ? node.Name : $"{parentPath}/{node.Name}";
         bool hasConstant = _nodeConstants.TryGetValue(currentPath, out string? constantValue);
+        bool isConnected = _connectedNodePaths.Contains(currentPath);
         bool isSearchMatch = _searchMatches.Contains(currentPath);
         bool isActiveMatch = string.Equals(_activeSearchMatchPath, currentPath, StringComparison.Ordinal);
         if (isActiveMatch) {
@@ -431,6 +489,9 @@ public class DestinationSchemaControl : SKControl {
         } else if (isSearchMatch) {
             nodeBoxPaint.Color = new SKColor(254, 249, 195);
             nodeBorderPaint.Color = new SKColor(234, 179, 8);
+        } else if (isConnected) {
+            nodeBoxPaint.Color = new SKColor(224, 247, 233);
+            nodeBorderPaint.Color = new SKColor(46, 204, 113);
         } else if (hasConstant) {
             nodeBoxPaint.Color = new SKColor(255, 250, 235);
             nodeBorderPaint.Color = new SKColor(217, 155, 38);
@@ -449,7 +510,10 @@ public class DestinationSchemaControl : SKControl {
         canvas.DrawRoundRect(rowRect, 2f, 2f, nodeBoxPaint);
         canvas.DrawRoundRect(rowRect, 2f, 2f, nodeBorderPaint);
 
-        if (hasConstant) {
+        if (isConnected) {
+            using var accentPaint = new SKPaint { Color = new SKColor(46, 204, 113), Style = SKPaintStyle.Fill };
+            canvas.DrawRect(new SKRect(rowRect.Left, rowRect.Top, rowRect.Left + 3.5f, rowRect.Bottom), accentPaint);
+        } else if (hasConstant) {
             using var accentPaint = new SKPaint { Color = new SKColor(217, 119, 6), Style = SKPaintStyle.Fill };
             canvas.DrawRect(new SKRect(rowRect.Left, rowRect.Top, rowRect.Left + 3.5f, rowRect.Bottom), accentPaint);
         }
@@ -655,6 +719,8 @@ public class DestinationSchemaControl : SKControl {
                 }
             }
 
+            _isDestinationModified = false;
+            _pendingDestinationXml = null;
             _destinationPath = filePath;
             DestinationPathChanged?.Invoke(this, filePath);
             try {
@@ -672,6 +738,13 @@ public class DestinationSchemaControl : SKControl {
   
     private void OpenDestinationViewer() {
         _destinationPath = MainForm.DestinationPath;
+        if (_isDestinationModified && !string.IsNullOrEmpty(_pendingDestinationXml)) {
+            string previewPath = Path.Combine(Path.GetTempPath(), "SkiaMapper_DestinationPreview.xml");
+            File.WriteAllText(previewPath, _pendingDestinationXml, new System.Text.UTF8Encoding(false));
+            var viewerForm = new OutputViewerForm(previewPath, "Target schema (modified)");
+            viewerForm.Show(this.FindForm());
+            return;
+        }
         if (!string.IsNullOrEmpty(_destinationPath) && File.Exists(_destinationPath)) {
             var viewerForm = new OutputViewerForm(_destinationPath, "Target schema");
             viewerForm.Show(this.FindForm());
@@ -683,14 +756,30 @@ public class DestinationSchemaControl : SKControl {
     private void EditDestinationSchema() {
         _destinationPath = MainForm.DestinationPath;
         if (!string.IsNullOrEmpty(_destinationPath) && File.Exists(_destinationPath)) {
-            string xmlContent = File.ReadAllText(_destinationPath);
+            string xmlContent = !string.IsNullOrEmpty(_pendingDestinationXml)
+                ? _pendingDestinationXml
+                : File.ReadAllText(_destinationPath);
             MainForm.LogSink?.Invoke($"Loaded destination schema for editing: {_destinationPath}", "INFO", nameof(EditDestinationSchema));
             using var editor = new EditorDialog(xmlContent, "Destination XML Schema");
             if (editor.ShowDialog() == DialogResult.OK) {
-                File.WriteAllText(_destinationPath, editor.ScriptContent);
-                MainForm.LogSink?.Invoke($"Saved destination schema: {_destinationPath}", "INFO", nameof(EditDestinationSchema));
-                _destinationRoot = MainForm.LoadSchemaFromFile(_destinationPath);
-                DestinationSchemaReloaded?.Invoke(this, EventArgs.Empty);
+                string savePath = !string.IsNullOrWhiteSpace(editor.SavedAsFilePath)
+                    ? editor.SavedAsFilePath
+                    : _destinationPath;
+                File.WriteAllText(savePath, editor.ScriptContent, new System.Text.UTF8Encoding(false));
+                _isDestinationModified = false;
+                _pendingDestinationXml = null;
+                MainForm.LogSink?.Invoke($"Saved destination schema: {savePath}", "INFO", nameof(EditDestinationSchema));
+
+                if (!string.Equals(savePath, _destinationPath, StringComparison.OrdinalIgnoreCase)) {
+                    _destinationPath = savePath;
+                    DestinationPathChanged?.Invoke(this, savePath);
+                }
+
+                if (!string.Equals(editor.ScriptContent, xmlContent, StringComparison.Ordinal)) {
+                    _destinationRoot = MainForm.LoadSchemaFromFile(savePath);
+                    RebuildNodeYCache();
+                    DestinationSchemaReloaded?.Invoke(this, EventArgs.Empty);
+                }
                 Invalidate();
             }
         } else {
@@ -772,5 +861,9 @@ public class DestinationSchemaControl : SKControl {
             _findDialog = null;
         }
         base.Dispose(disposing);
+    }
+
+    private sealed class Utf8StringWriter : StringWriter {
+        public override System.Text.Encoding Encoding => new System.Text.UTF8Encoding(false);
     }
 }

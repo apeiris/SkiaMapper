@@ -94,7 +94,23 @@ namespace SkiaMapper.Models {
         [XmlAttribute("NodePath")]
         public string NodePath { get; set; } = string.Empty;
 
-        [XmlElement("Value")]
+        [XmlIgnore]
         public string Value { get; set; } = string.Empty;
+
+        [XmlAttribute("Value")]
+        public string SerializedValue {
+            get => Value;
+            set => Value = value ?? string.Empty;
+        }
+
+        [XmlElement("Value")]
+        public string? LegacyElementValue {
+            get => null;
+            set {
+                if (!string.IsNullOrEmpty(value)) {
+                    Value = value;
+                }
+            }
+        }
     }
 }

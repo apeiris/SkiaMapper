@@ -218,10 +218,33 @@ namespace SkiaMapper {
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e) {
-            base.OnFormClosing(e);
             if (LicenseManager.UsageMode == LicenseUsageMode.Designtime || DesignMode) {
+                base.OnFormClosing(e);
                 return;
             }
+
+            if (mapperControl != null && mapperControl.IsDestinationModified) {
+                string destName = !string.IsNullOrWhiteSpace(DestinationPath)
+                    ? Path.GetFileName(DestinationPath)
+                    : "Destination Document";
+                var result = MessageBox.Show(
+                    this,
+                    $"The destination document '{destName}' has unsaved changes.\n\nDo you want to save changes before exiting?",
+                    "Unsaved Destination Document",
+                    MessageBoxButtons.YesNoCancel,
+                    MessageBoxIcon.Warning);
+
+                if (result == DialogResult.Cancel) {
+                    e.Cancel = true;
+                    return;
+                }
+                if (result == DialogResult.Yes && !mapperControl.SaveDestinationDocument()) {
+                    e.Cancel = true;
+                    return;
+                }
+            }
+
+            base.OnFormClosing(e);
 
             try {
                 if (mapperControl != null) {
@@ -298,12 +321,21 @@ namespace SkiaMapper {
                 }
             }
         }
+        public static XmlDocument LoadXmlDocumentWithFallback(string filePath, bool preserveWhitespace = false) {
+            var doc = new XmlDocument { PreserveWhitespace = preserveWhitespace };
+            try {
+                doc.Load(filePath);
+            } catch (XmlException xmlEx) when (xmlEx.Message.Contains("byte order mark", StringComparison.OrdinalIgnoreCase)) {
+                doc.LoadXml(File.ReadAllText(filePath, System.Text.Encoding.UTF8));
+            }
+            return doc;
+        }
+
         public static SchemaNode? LoadSchemaFromFile(string filePath) {
             if (string.IsNullOrEmpty(filePath) || !File.Exists(filePath))
                 return null;
             try {
-                XmlDocument doc = new XmlDocument();
-                doc.Load(filePath);
+                XmlDocument doc = LoadXmlDocumentWithFallback(filePath);
 
                 if (doc.DocumentElement == null) return null;
 
@@ -446,7 +478,36 @@ namespace SkiaMapper {
                 }
             }
 
+            if (depth == 0 && string.Equals(node.Name, "Interchange", StringComparison.OrdinalIgnoreCase)) {
+                NestX12EnvelopeUnderIsa(node);
+            }
+
             return node;
+        }
+
+        private static void NestX12EnvelopeUnderIsa(SchemaNode interchangeNode) {
+            var isaNode = interchangeNode.Children.FirstOrDefault(c =>
+                !c.IsAttribute && string.Equals(c.Name, "ISA", StringComparison.OrdinalIgnoreCase));
+            if (isaNode == null) return;
+
+            var siblingsToNest = interchangeNode.Children
+                .Where(c => !c.IsAttribute && c != isaNode)
+                .ToList();
+            if (siblingsToNest.Count == 0) return;
+
+            foreach (var child in siblingsToNest) {
+                interchangeNode.Children.Remove(child);
+                IncrementNodeDepth(child, 1);
+                isaNode.Children.Add(child);
+            }
+        }
+
+        private static void IncrementNodeDepth(SchemaNode node, int delta) {
+            node.Depth += delta;
+            if (node.Children == null) return;
+            foreach (var child in node.Children) {
+                IncrementNodeDepth(child, delta);
+            }
         }
 
         private static void MergeSchemaNodes(SchemaNode target, SchemaNode source) {

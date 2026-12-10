@@ -1033,6 +1033,7 @@ namespace SkiaMapper.Controls {
             float totalBranchHeight = nodeHeight + 4f;
 
             string currentPath = string.IsNullOrEmpty(parentPath) ? node.Name : $"{parentPath}/{node.Name}";
+            bool isConnected = _connectedNodePaths.Contains(currentPath);
             bool isSearchMatch = _searchMatches.Contains(currentPath);
             bool isActiveMatch = string.Equals(_activeSearchMatchPath, currentPath, StringComparison.Ordinal);
             if (isActiveMatch) {
@@ -1042,6 +1043,9 @@ namespace SkiaMapper.Controls {
             } else if (isSearchMatch) {
                 nodeBoxPaint.Color = new SKColor(254, 249, 195);
                 nodeBorderPaint.Color = new SKColor(234, 179, 8);
+            } else if (isConnected) {
+                nodeBoxPaint.Color = new SKColor(224, 247, 233);
+                nodeBorderPaint.Color = new SKColor(46, 204, 113);
             }
             float contentCenterY = currentY + (nodeHeight / 2f);
             node.LastRenderedY = contentCenterY;
@@ -1055,6 +1059,11 @@ namespace SkiaMapper.Controls {
             canvas.ClipRect(rowRect);
             canvas.DrawRoundRect(rowRect, 2f, 2f, nodeBoxPaint);
             canvas.DrawRoundRect(rowRect, 2f, 2f, nodeBorderPaint);
+
+            if (isConnected) {
+                using var accentPaint = new SKPaint { Color = new SKColor(46, 204, 113), Style = SKPaintStyle.Fill };
+                canvas.DrawRect(new SKRect(rowRect.Left, rowRect.Top, rowRect.Left + 3.5f, rowRect.Bottom), accentPaint);
+            }
 
             string expandGlyph = node.Children.Count > 0 ? (node.IsExpanded ? "▼ " : "► ") : "  ";
             float textStartX = 4f + 6f + (currentDepth * indentSpacing);
@@ -1472,31 +1481,7 @@ namespace SkiaMapper.Controls {
         }
 
         private void RebuildSourceNodeYCache() {
-            _sourceNodeYCache.Clear();
-            if (_sourceRoot == null) {
-                maxSourceContentHeight = 0f;
-                return;
-            }
-            float currentY = 0f;
-            maxSourceContentHeight = PopulateSourceNodeYCacheRecursive(_sourceRoot, ref currentY, "");
-        }
-
-        private float PopulateSourceNodeYCacheRecursive(SchemaNode node, ref float currentY, string parentPath) {
-            const float nodeHeight = 22f;
-            float totalBranchHeight = nodeHeight + 4f;
-            string currentPath = string.IsNullOrEmpty(parentPath) ? node.Name : $"{parentPath}/{node.Name}";
-            float contentCenterY = currentY + (nodeHeight / 2f);
-            node.LastRenderedY = contentCenterY;
-            node.LastRenderedHeight = nodeHeight;
-            _sourceNodeYCache[currentPath] = contentCenterY;
-            currentY += nodeHeight + 4f;
-
-            if (node.IsExpanded && node.Children != null) {
-                foreach (var child in node.Children) {
-                    totalBranchHeight += PopulateSourceNodeYCacheRecursive(child, ref currentY, currentPath);
-                }
-            }
-            return totalBranchHeight;
+            maxSourceContentHeight = SkiaMapperControl.PopulateNodeYCache(_sourceRoot, _sourceNodeYCache);
         }
 
         private void ClearSearchHighlights() {
