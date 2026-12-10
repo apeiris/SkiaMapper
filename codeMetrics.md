@@ -87,5 +87,15 @@ Tracks codebase size across iterations.
       <td align="right">64</td>
       <td align="right">54,863.0 KB (~53.6 MB)</td>
     </tr>
+    <tr>
+      <td align="left">2026-12-09</td>
+      <td align="left"><code>e033d67</code></td>
+      <td align="left">feat: add panel Find(text) search, preserve destination XSLT hierarchy, and update functoids</td>
+      <td align="right">27</td>
+      <td align="right">8,603</td>
+      <td align="right">11,110</td>
+      <td align="right">65</td>
+      <td align="right">54,885.0 KB (~53.6 MB)</td>
+    </tr>
   </tbody>
 </table>
