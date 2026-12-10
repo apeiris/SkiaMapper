@@ -80,6 +80,8 @@ namespace SkiaMapper.Services {
             codeBuilder.AppendLine("using System.Data;");
             codeBuilder.AppendLine("using System.Xml.XPath;");
             codeBuilder.AppendLine("using Microsoft.Data.SqlClient;");
+            codeBuilder.AppendLine("using System.Globalization;");
+
             codeBuilder.AppendLine("namespace SkiaMapper.Dynamic {");
             codeBuilder.AppendLine("    public class FunctoidExtension {");
 
@@ -255,38 +257,10 @@ namespace SkiaMapper.Services {
                         loopTargetNode.LoopSourcePath = pdfLoopXPath;
                     }
                 } else if (string.IsNullOrEmpty(currentNode.ConditionExpression) &&
-                           (path.Contains("Loop") || (connection.Source != null && connection.Source.NodePath != null && connection.Source.NodePath.Contains("Loop")))) {
-                    string rawPath = string.Empty;
-
-                    if (connection.Source?.Type == ConnectionEndpointType.SourceNode) {
-                        rawPath = $"//{ToValidXPath(connection.Source.NodePath)}";
-                    } else if (connection.Source?.Type == ConnectionEndpointType.Functoid) {
-                        var srcFunctoid = _activeFunctoids.FirstOrDefault(f => f.Id == connection.Source.FunctoidInstanceId);
-                        if (srcFunctoid != null && srcFunctoid.Definition?.Name == "Looping") {
-                            rawPath = GetLoopingFunctoidRawPath(srcFunctoid.Id);
-                        } else {
-                            var firstInputWire = _connections.FirstOrDefault(c =>
-                                c.Target?.FunctoidInstanceId == srcFunctoid?.Id &&
-                                c.Source?.Type == ConnectionEndpointType.SourceNode &&
-                                !string.IsNullOrWhiteSpace(c.Source.NodePath));
-                            if (firstInputWire?.Source != null) {
-                                string xp = ToValidXPath(firstInputWire.Source.NodePath);
-                                if (!string.IsNullOrWhiteSpace(xp)) {
-                                    rawPath = $"//{xp}";
-                                }
-                            }
-                        }
-                    }
-
-                    if (!string.IsNullOrEmpty(rawPath) && rawPath != "//") {
-                        int loopIndex = rawPath.LastIndexOf("Loop[@LoopId");
-                        if (loopIndex >= 0) {
-                            int closingBracket = rawPath.IndexOf(']', loopIndex);
-                            if (closingBracket > 0) {
-                                rawPath = rawPath.Substring(0, closingBracket + 1);
-                            }
-                        }
-                        currentNode.LoopSourcePath = rawPath;
+                           TryGetSourceLoopPath(connection.Source, out string rawLoopPath)) {
+                    XsltTreeNode loopTargetNode = nearestLoopAncestor ?? currentNode;
+                    if (string.IsNullOrEmpty(loopTargetNode.LoopSourcePath)) {
+                        loopTargetNode.LoopSourcePath = rawLoopPath;
                     }
                 }
             }
@@ -336,6 +310,53 @@ namespace SkiaMapper.Services {
             }
         }
 
+
+        private bool TryGetSourceLoopPath(ConnectionEndpoint? source, out string rawPath) {
+            rawPath = string.Empty;
+            if (source == null) return false;
+
+            if (source.Type == ConnectionEndpointType.SourceNode) {
+                if (string.IsNullOrWhiteSpace(source.NodePath) ||
+                    source.NodePath.StartsWith(PdfMarkedRegion.NodePathPrefix, StringComparison.OrdinalIgnoreCase) ||
+                    !source.NodePath.Contains("Loop", StringComparison.OrdinalIgnoreCase)) {
+                    return false;
+                }
+                rawPath = $"//{ToValidXPath(source.NodePath)}";
+            } else if (source.Type == ConnectionEndpointType.Functoid && source.FunctoidInstanceId.HasValue) {
+                var srcFunctoid = _activeFunctoids.FirstOrDefault(f => f.Id == source.FunctoidInstanceId.Value);
+                if (srcFunctoid != null && srcFunctoid.Definition?.Name == "Looping") {
+                    rawPath = GetLoopingFunctoidRawPath(srcFunctoid.Id);
+                } else {
+                    var firstLoopInput = _connections.FirstOrDefault(c =>
+                        c.Target?.FunctoidInstanceId == srcFunctoid?.Id &&
+                        c.Source?.Type == ConnectionEndpointType.SourceNode &&
+                        !string.IsNullOrWhiteSpace(c.Source.NodePath) &&
+                        !c.Source.NodePath.StartsWith(PdfMarkedRegion.NodePathPrefix, StringComparison.OrdinalIgnoreCase) &&
+                        c.Source.NodePath.Contains("Loop", StringComparison.OrdinalIgnoreCase));
+                    if (firstLoopInput?.Source != null) {
+                        string xp = ToValidXPath(firstLoopInput.Source.NodePath);
+                        if (!string.IsNullOrWhiteSpace(xp)) {
+                            rawPath = $"//{xp}";
+                        }
+                    }
+                }
+            }
+
+            if (string.IsNullOrEmpty(rawPath) || rawPath == "//") {
+                rawPath = string.Empty;
+                return false;
+            }
+
+            int loopIndex = rawPath.LastIndexOf("Loop[@LoopId");
+            if (loopIndex >= 0) {
+                int closingBracket = rawPath.IndexOf(']', loopIndex);
+                if (closingBracket > 0) {
+                    rawPath = rawPath.Substring(0, closingBracket + 1);
+                }
+            }
+
+            return true;
+        }
 
         private string GetLoopingFunctoidRawPath(Guid functoidId) {
             var incomingWire = _connections.FirstOrDefault(c =>
@@ -512,11 +533,9 @@ namespace SkiaMapper.Services {
                 int seq = 0;
                 void Walk(XElement elem, string parentPath) {
                     string segName = elem.Name.LocalName;
-                    if (segName.Equals("Loop", StringComparison.OrdinalIgnoreCase)) {
-                        string? loopId = elem.Attribute("LoopId")?.Value?.Trim();
-                        if (!string.IsNullOrEmpty(loopId)) {
-                            segName = $"Loop [{loopId}]";
-                        }
+                    string? loopId = elem.Attribute("LoopId")?.Value?.Trim();
+                    if (!string.IsNullOrEmpty(loopId)) {
+                        segName = $"Loop [{loopId}]";
                     }
 
                     string fullPath = string.IsNullOrEmpty(parentPath) ? segName : $"{parentPath}/{segName}";

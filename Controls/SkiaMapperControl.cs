@@ -1,4 +1,5 @@
-﻿using OopFactory.X12.Parsing;
+﻿using Microsoft.CodeAnalysis.CSharp.Syntax;
+using OopFactory.X12.Parsing;
 using OopFactory.X12.Parsing.Model;
 using SkiaMapper.Forms;
 using SkiaMapper.Models;
@@ -11,9 +12,12 @@ using System.ComponentModel;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Reflection;
+using System.Text;
 using System.Windows.Forms;
 using System.Xml;
+using System.Xml.Linq;
 using System.Xml.Serialization;
 using System.Xml.Xsl;
 
@@ -419,6 +423,37 @@ public class SkiaMapperControl : SKControl {
         SyncConnectedSourcePaths();
     }
 
+
+    private void CopyWebBrowserTextToClipboard(WebBrowser webBrowser) {
+
+        dynamic domDoc = webBrowser.Document?.DomDocument;
+        try {
+            // MSHTML exposes the original parsed MSXML DOM on XMLDocument
+            dynamic xmlDoc = domDoc.XMLDocument;
+            if (xmlDoc != null) {
+                string rawXml = xmlDoc.xml;
+                if (!string.IsNullOrWhiteSpace(rawXml)) {
+                    // Optional: Format with XDocument so indentation is consistent
+                    
+                    
+                    
+                    
+                    
+                    
+                    
+                    Clipboard.SetText(XDocument.Parse(rawXml).ToString());
+
+                }
+            }
+        } catch {
+            throw new Exception("Document is not XML");
+        }
+    }
+
+
+
+
+
     private void BtnExecuteTransform_Click(object? sender, EventArgs e) {
         try {
             using (new WaitCursorScope()) {
@@ -469,7 +504,16 @@ public class SkiaMapperControl : SKControl {
             if (showOutputChecked) {
                 try {
                     var viewerForm = new SkiaMapper.Forms.OutputViewerForm("POoutput.xml", "Transformed output");
-                    viewerForm.Show(this.FindForm());
+                    var frm = this.FindForm();
+                    viewerForm.Show(frm);
+                    WebBrowser? wb = viewerForm.Controls.OfType<WebBrowser>().FirstOrDefault();
+                    if (wb != null) {
+                        //   CopyWebBrowserTextToClipboard(wb);
+                        wb.DocumentCompleted += (s, e) => {
+                            CopyWebBrowserTextToClipboard(wb);
+                            MainForm.LogSink.Invoke("Output copied to Clipboard..", "INFO", nameof(BtnExecuteTransform_Click)  );
+                        };
+                    }
                 } catch (Exception ex) {
                     System.Diagnostics.Debug.WriteLine($"Failed to open output viewer form: {ex.Message}");
                 }

@@ -134,6 +134,13 @@ namespace SkiaMapper.Controls {
         private SKRect sourceFileEllipsisRect;
         private SKRect sourceFileViewRect;
         private SKRect sourceFileEditRect;
+        private SKRect sourceFindRect;
+        private readonly HashSet<string> _searchMatches = new(StringComparer.Ordinal);
+        private List<string> _orderedSearchMatches = new();
+        private string? _activeSearchMatchPath;
+        private int _activeSearchIndex = -1;
+        private string _lastSearchQuery = string.Empty;
+        private SchemaFindDialog? _findDialog;
         private const float HeaderHeight = 32f;
 
         // Fonts & Paints
@@ -232,6 +239,8 @@ namespace SkiaMapper.Controls {
                 _pdfPreviewImage = null;
                 _regionContextMenu?.Dispose();
                 _regionContextMenu = null;
+                _findDialog?.Dispose();
+                _findDialog = null;
             }
             base.Dispose(disposing);
         }
@@ -643,6 +652,7 @@ namespace SkiaMapper.Controls {
             sourceFileEllipsisRect = new SKRect(w - btnWidth - 6f, (HeaderHeight - btnHeight) / 2f, w - 6f, (HeaderHeight + btnHeight) / 2f);
             sourceFileViewRect = new SKRect(sourceFileEllipsisRect.Left - btnWidth - 4f, sourceFileEllipsisRect.Top, sourceFileEllipsisRect.Left - 4f, sourceFileEllipsisRect.Bottom);
             sourceFileEditRect = new SKRect(sourceFileViewRect.Left - btnWidth - 4f, sourceFileViewRect.Top, sourceFileViewRect.Left - 4f, sourceFileViewRect.Bottom);
+            sourceFindRect = new SKRect(sourceFileEditRect.Left - btnWidth - 4f, sourceFileEditRect.Top, sourceFileEditRect.Left - 4f, sourceFileEditRect.Bottom);
 
             using (var btnBg = new SKPaint { Color = new SKColor(210, 220, 235), Style = SKPaintStyle.Fill, IsAntialias = true })
             using (var btnBorder = new SKPaint { Color = new SKColor(160, 175, 195), Style = SKPaintStyle.Stroke, StrokeWidth = 1f, IsAntialias = true })
@@ -674,10 +684,20 @@ namespace SkiaMapper.Controls {
                     using var iconFont = new SKFont(iconTypeface, 12f);
                     canvas.DrawText("\uE3C9", sourceFileEditRect.MidX, sourceFileEditRect.MidY + 4f, SKTextAlign.Center, iconFont, btnTextPaint);
                 }
+
+                // Find button (Magnifying glass icon)
+                if (_searchMatches.Count > 0) {
+                    using var activeFindBg = new SKPaint { Color = new SKColor(254, 243, 199), Style = SKPaintStyle.Fill, IsAntialias = true };
+                    canvas.DrawRoundRect(sourceFindRect, 3f, 3f, activeFindBg);
+                } else {
+                    canvas.DrawRoundRect(sourceFindRect, 3f, 3f, btnBg);
+                }
+                canvas.DrawRoundRect(sourceFindRect, 3f, 3f, btnBorder);
+                SchemaFindDialog.DrawFindIcon(canvas, sourceFindRect, iconStroke);
             }
 
             // Header Label Text
-            SKRect labelClipRect = new SKRect(0, 0, sourceFileEditRect.Left - 4f, HeaderHeight);
+            SKRect labelClipRect = new SKRect(0, 0, sourceFindRect.Left - 4f, HeaderHeight);
             string sourceLabelText = !string.IsNullOrWhiteSpace(_sourcePath) ? $"Source: {Path.GetFileName(_sourcePath)}" : "Source Document";
 
             canvas.Save();
@@ -1013,6 +1033,16 @@ namespace SkiaMapper.Controls {
             float totalBranchHeight = nodeHeight + 4f;
 
             string currentPath = string.IsNullOrEmpty(parentPath) ? node.Name : $"{parentPath}/{node.Name}";
+            bool isSearchMatch = _searchMatches.Contains(currentPath);
+            bool isActiveMatch = string.Equals(_activeSearchMatchPath, currentPath, StringComparison.Ordinal);
+            if (isActiveMatch) {
+                nodeBoxPaint.Color = new SKColor(254, 240, 138);
+                nodeBorderPaint.Color = new SKColor(234, 88, 12);
+                nodeBorderPaint.StrokeWidth = 2f;
+            } else if (isSearchMatch) {
+                nodeBoxPaint.Color = new SKColor(254, 249, 195);
+                nodeBorderPaint.Color = new SKColor(234, 179, 8);
+            }
             float contentCenterY = currentY + (nodeHeight / 2f);
             node.LastRenderedY = contentCenterY;
             node.LastRenderedHeight = nodeHeight;
@@ -1057,6 +1087,10 @@ namespace SkiaMapper.Controls {
                 }
                 if (sourceFileEditRect.Contains(e.X, e.Y)) {
                     EditSourceSchema();
+                    return;
+                }
+                if (sourceFindRect.Contains(e.X, e.Y)) {
+                    ShowFindDialog();
                     return;
                 }
                 return;
@@ -1342,10 +1376,135 @@ namespace SkiaMapper.Controls {
 
         protected override void OnKeyDown(KeyEventArgs e) {
             base.OnKeyDown(e);
+            if (e.Control && e.KeyCode == Keys.F) {
+                ShowFindDialog();
+                e.Handled = true;
+                return;
+            }
             if (IsPdfOnlyMode && e.KeyCode == Keys.Delete && _selectedRegionId.HasValue) {
                 RemoveMarkedRegion(_selectedRegionId.Value);
                 e.Handled = true;
             }
+        }
+
+        private void ShowFindDialog() {
+            if (_findDialog == null || _findDialog.IsDisposed) {
+                _findDialog = new SchemaFindDialog(
+                    "Find in Source",
+                    _lastSearchQuery,
+                    FindNextText,
+                    ClearSearchHighlights);
+            }
+            if (!_findDialog.Visible) {
+                _findDialog.Show(this.FindForm());
+            } else {
+                _findDialog.BringToFront();
+            }
+            _findDialog.FocusInput();
+        }
+
+        private (int index, int count) FindNextText(string query, bool resetIndex) {
+            _lastSearchQuery = query;
+
+            if (IsPdfOnlyMode) {
+                var regionMatches = _markedRegions
+                    .Where(r => (!string.IsNullOrEmpty(r.Name) && r.Name.Contains(query, StringComparison.OrdinalIgnoreCase)) ||
+                                (!string.IsNullOrEmpty(r.ExtractedText) && r.ExtractedText.Contains(query, StringComparison.OrdinalIgnoreCase)))
+                    .ToList();
+
+                _orderedSearchMatches = regionMatches.Select(r => r.ToNodePath()).ToList();
+                _searchMatches.Clear();
+                foreach (var path in _orderedSearchMatches) {
+                    _searchMatches.Add(path);
+                }
+
+                if (regionMatches.Count == 0) {
+                    _activeSearchMatchPath = null;
+                    _activeSearchIndex = -1;
+                    Invalidate();
+                    return (-1, 0);
+                }
+
+                _activeSearchIndex = resetIndex || _activeSearchIndex < 0
+                    ? 0
+                    : (_activeSearchIndex + 1) % regionMatches.Count;
+                var matchedRegion = regionMatches[_activeSearchIndex];
+                _activeSearchMatchPath = matchedRegion.ToNodePath();
+                _selectedRegionId = matchedRegion.Id;
+
+                if (matchedRegion.PageNumber - 1 != _pdfPreviewPageIndex && matchedRegion.PageNumber >= 1) {
+                    DisplayPdfPreview(_sourcePath, matchedRegion.PageNumber - 1);
+                } else {
+                    Invalidate();
+                }
+                this.Parent?.Invalidate();
+                return (_activeSearchIndex, regionMatches.Count);
+            }
+
+            _orderedSearchMatches = SchemaFindDialog.FindMatchingTreePaths(_sourceRoot, query);
+            _searchMatches.Clear();
+            foreach (var path in _orderedSearchMatches) {
+                _searchMatches.Add(path);
+            }
+
+            if (_orderedSearchMatches.Count == 0) {
+                _activeSearchMatchPath = null;
+                _activeSearchIndex = -1;
+                Invalidate();
+                this.Parent?.Invalidate();
+                return (-1, 0);
+            }
+
+            _activeSearchIndex = resetIndex || _activeSearchIndex < 0
+                ? 0
+                : (_activeSearchIndex + 1) % _orderedSearchMatches.Count;
+            _activeSearchMatchPath = _orderedSearchMatches[_activeSearchIndex];
+
+            RebuildSourceNodeYCache();
+            if (_sourceNodeYCache.TryGetValue(_activeSearchMatchPath, out float contentY)) {
+                float viewableHeight = GetTreeViewableHeight(Height);
+                sourceVirtualScrollY = SchemaFindDialog.ComputeScrollToNodeY(contentY, viewableHeight, maxSourceContentHeight);
+            }
+
+            Invalidate();
+            this.Parent?.Invalidate();
+            return (_activeSearchIndex, _orderedSearchMatches.Count);
+        }
+
+        private void RebuildSourceNodeYCache() {
+            _sourceNodeYCache.Clear();
+            if (_sourceRoot == null) {
+                maxSourceContentHeight = 0f;
+                return;
+            }
+            float currentY = 0f;
+            maxSourceContentHeight = PopulateSourceNodeYCacheRecursive(_sourceRoot, ref currentY, "");
+        }
+
+        private float PopulateSourceNodeYCacheRecursive(SchemaNode node, ref float currentY, string parentPath) {
+            const float nodeHeight = 22f;
+            float totalBranchHeight = nodeHeight + 4f;
+            string currentPath = string.IsNullOrEmpty(parentPath) ? node.Name : $"{parentPath}/{node.Name}";
+            float contentCenterY = currentY + (nodeHeight / 2f);
+            node.LastRenderedY = contentCenterY;
+            node.LastRenderedHeight = nodeHeight;
+            _sourceNodeYCache[currentPath] = contentCenterY;
+            currentY += nodeHeight + 4f;
+
+            if (node.IsExpanded && node.Children != null) {
+                foreach (var child in node.Children) {
+                    totalBranchHeight += PopulateSourceNodeYCacheRecursive(child, ref currentY, currentPath);
+                }
+            }
+            return totalBranchHeight;
+        }
+
+        private void ClearSearchHighlights() {
+            _searchMatches.Clear();
+            _orderedSearchMatches.Clear();
+            _activeSearchMatchPath = null;
+            _activeSearchIndex = -1;
+            Invalidate();
         }
 
         private string GenerateUniqueFieldName() {

@@ -30,6 +30,7 @@ public class DestinationSchemaControl : SKControl {
         get => _destinationRoot;
         set {
             _destinationRoot = value;
+            ClearSearchHighlights();
             RebuildNodeYCache();
             Invalidate();
         }
@@ -66,7 +67,15 @@ public class DestinationSchemaControl : SKControl {
     private SKRect destinationFileEllipsisRect;
     private SKRect destinationFileViewRect;
     private SKRect destinationFileEditRect;
+    private SKRect destinationFindRect;
     private const float HeaderHeight = 32f;
+
+    private readonly HashSet<string> _searchMatches = new(StringComparer.Ordinal);
+    private List<string> _orderedSearchMatches = new();
+    private string? _activeSearchMatchPath;
+    private int _activeSearchIndex = -1;
+    private string _lastSearchQuery = string.Empty;
+    private SchemaFindDialog? _findDialog;
 
     private readonly SKFont _headerButtonFont = new(SKTypeface.FromFamilyName("Segoe UI", SKFontStyleWeight.Bold, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright), 12f);
     private readonly SKFont _headerTitleFont = new(SKTypeface.FromFamilyName("Segoe UI", SKFontStyleWeight.Bold, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright), 11f);
@@ -317,6 +326,7 @@ public class DestinationSchemaControl : SKControl {
         destinationFileEllipsisRect = new SKRect(w - btnWidth - 6f, (HeaderHeight - btnHeight) / 2f, w - 6f, (HeaderHeight + btnHeight) / 2f);
         destinationFileViewRect = new SKRect(destinationFileEllipsisRect.Left - btnWidth - 4f, destinationFileEllipsisRect.Top, destinationFileEllipsisRect.Left - 4f, destinationFileEllipsisRect.Bottom);
         destinationFileEditRect = new SKRect(destinationFileViewRect.Left - btnWidth - 4f, destinationFileViewRect.Top, destinationFileViewRect.Left - 4f, destinationFileViewRect.Bottom);
+        destinationFindRect = new SKRect(destinationFileEditRect.Left - btnWidth - 4f, destinationFileEditRect.Top, destinationFileEditRect.Left - 4f, destinationFileEditRect.Bottom);
 
         using (var btnBg = new SKPaint { Color = new SKColor(210, 220, 235), Style = SKPaintStyle.Fill, IsAntialias = true })
         using (var btnBorder = new SKPaint { Color = new SKColor(160, 175, 195), Style = SKPaintStyle.Stroke, StrokeWidth = 1f, IsAntialias = true })
@@ -345,9 +355,18 @@ public class DestinationSchemaControl : SKControl {
                 using var iconFont = new SKFont(iconTypeface, 12f);
                 canvas.DrawText("\uE3C9", destinationFileEditRect.MidX, destinationFileEditRect.MidY + 4f, SKTextAlign.Center, iconFont, btnTextPaint);
             }
+
+            if (_searchMatches.Count > 0) {
+                using var activeFindBg = new SKPaint { Color = new SKColor(254, 243, 199), Style = SKPaintStyle.Fill, IsAntialias = true };
+                canvas.DrawRoundRect(destinationFindRect, 3f, 3f, activeFindBg);
+            } else {
+                canvas.DrawRoundRect(destinationFindRect, 3f, 3f, btnBg);
+            }
+            canvas.DrawRoundRect(destinationFindRect, 3f, 3f, btnBorder);
+            SchemaFindDialog.DrawFindIcon(canvas, destinationFindRect, iconStroke);
         }
 
-        SKRect labelClipRect = new SKRect(0, 0, destinationFileEditRect.Left - 4f, HeaderHeight);
+        SKRect labelClipRect = new SKRect(0, 0, destinationFindRect.Left - 4f, HeaderHeight);
         string activeDestPath = !string.IsNullOrWhiteSpace(_destinationPath) ? _destinationPath : MainForm.DestinationPath;
         string destLabelText = !string.IsNullOrWhiteSpace(activeDestPath)
             ? $"Destination Document: {Path.GetFileName(activeDestPath)}"
@@ -403,7 +422,16 @@ public class DestinationSchemaControl : SKControl {
 
         string currentPath = string.IsNullOrEmpty(parentPath) ? node.Name : $"{parentPath}/{node.Name}";
         bool hasConstant = _nodeConstants.TryGetValue(currentPath, out string? constantValue);
-        if (hasConstant) {
+        bool isSearchMatch = _searchMatches.Contains(currentPath);
+        bool isActiveMatch = string.Equals(_activeSearchMatchPath, currentPath, StringComparison.Ordinal);
+        if (isActiveMatch) {
+            nodeBoxPaint.Color = new SKColor(254, 240, 138);
+            nodeBorderPaint.Color = new SKColor(234, 88, 12);
+            nodeBorderPaint.StrokeWidth = 2f;
+        } else if (isSearchMatch) {
+            nodeBoxPaint.Color = new SKColor(254, 249, 195);
+            nodeBorderPaint.Color = new SKColor(234, 179, 8);
+        } else if (hasConstant) {
             nodeBoxPaint.Color = new SKColor(255, 250, 235);
             nodeBorderPaint.Color = new SKColor(217, 155, 38);
         }
@@ -484,6 +512,10 @@ public class DestinationSchemaControl : SKControl {
             }
             if (destinationFileEditRect.Contains(e.X, e.Y)) {
                 EditDestinationSchema();
+                return;
+            }
+            if (destinationFindRect.Contains(e.X, e.Y)) {
+                ShowFindDialog();
                 return;
             }
             return;
@@ -664,5 +696,81 @@ public class DestinationSchemaControl : SKControl {
         } else {
             MessageBox.Show("Destination file path is not set or file does not exist.", "File Not Found", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e) {
+        base.OnKeyDown(e);
+        if (e.Control && e.KeyCode == Keys.F) {
+            ShowFindDialog();
+            e.Handled = true;
+        }
+    }
+
+    private void ShowFindDialog() {
+        if (_findDialog == null || _findDialog.IsDisposed) {
+            _findDialog = new SchemaFindDialog(
+                "Find in Destination",
+                _lastSearchQuery,
+                FindNextText,
+                ClearSearchHighlights);
+        }
+        if (!_findDialog.Visible) {
+            _findDialog.Show(this.FindForm());
+        } else {
+            _findDialog.BringToFront();
+        }
+        _findDialog.FocusInput();
+    }
+
+    private (int index, int count) FindNextText(string query, bool resetIndex) {
+        _lastSearchQuery = query;
+        _orderedSearchMatches = SchemaFindDialog.FindMatchingTreePaths(
+            _destinationRoot,
+            query,
+            path => GetNodeConstant(path));
+
+        _searchMatches.Clear();
+        foreach (var path in _orderedSearchMatches) {
+            _searchMatches.Add(path);
+        }
+
+        if (_orderedSearchMatches.Count == 0) {
+            _activeSearchMatchPath = null;
+            _activeSearchIndex = -1;
+            Invalidate();
+            this.Parent?.Invalidate();
+            return (-1, 0);
+        }
+
+        _activeSearchIndex = resetIndex || _activeSearchIndex < 0
+            ? 0
+            : (_activeSearchIndex + 1) % _orderedSearchMatches.Count;
+        _activeSearchMatchPath = _orderedSearchMatches[_activeSearchIndex];
+
+        RebuildNodeYCache();
+        if (_destinationNodeYCache.TryGetValue(_activeSearchMatchPath, out float contentY)) {
+            float viewableHeight = Math.Max(0f, Height - HeaderHeight);
+            destinationVirtualScrollY = SchemaFindDialog.ComputeScrollToNodeY(contentY, viewableHeight, maxDestinationContentHeight);
+        }
+
+        Invalidate();
+        this.Parent?.Invalidate();
+        return (_activeSearchIndex, _orderedSearchMatches.Count);
+    }
+
+    private void ClearSearchHighlights() {
+        _searchMatches.Clear();
+        _orderedSearchMatches.Clear();
+        _activeSearchMatchPath = null;
+        _activeSearchIndex = -1;
+        Invalidate();
+    }
+
+    protected override void Dispose(bool disposing) {
+        if (disposing) {
+            _findDialog?.Dispose();
+            _findDialog = null;
+        }
+        base.Dispose(disposing);
     }
 }
