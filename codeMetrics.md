@@ -97,5 +97,15 @@ Tracks codebase size across iterations.
       <td align="right">65</td>
       <td align="right">54,885.0 KB (~53.6 MB)</td>
     </tr>
+    <tr>
+      <td align="left">2026-12-10</td>
+      <td align="left"><code>d99b676</code></td>
+      <td align="left">feat: highlight connected nodes, track destination dirty state, preserve X12 ISA hierarchy and whitespace constants, and add raw output view</td>
+      <td align="right">27</td>
+      <td align="right">8,906</td>
+      <td align="right">11,423</td>
+      <td align="right">65</td>
+      <td align="right">54,900.2 KB (~53.6 MB)</td>
+    </tr>
   </tbody>
 </table>
