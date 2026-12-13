@@ -359,9 +359,8 @@ namespace SkiaMapper {
                                    doc.DocumentElement.NamespaceURI == "http://www.w3.org/2001/XMLSchema";
 
                 if (isXsdSchema) {
-                    return LoadSchemaFromXsd(filePath);  
-                    LogSink?.Invoke($"Parsing {(isXsdSchema ? "XSD" : "XML")} schema: {Path.GetFileName(filePath)}", "INFO", nameof(LoadSchemaFromFile));
-         
+                    LogSink?.Invoke($"Parsing XSD schema: {Path.GetFileName(filePath)}", "INFO", nameof(LoadSchemaFromFile));
+                    return LoadSchemaFromXsd(filePath);
                 } else {
                     // Programmatically convert XML instance into SchemaNode tree
                     string xsdFile = Path.ChangeExtension(filePath, ".xsd");

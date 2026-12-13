@@ -321,7 +321,7 @@ public class DestinationSchemaControl : SKControl {
     public string? HitTestNodePath(float localY) {
         float contentMouseY = localY - (HeaderHeight + 8f + destinationVirtualScrollY);
         string foundPath = string.Empty;
-        if (_destinationRoot != null && FindNodePathAtPosition(_destinationRoot, contentMouseY, "", ref foundPath)) {
+        if (_destinationRoot != null && SkiaMapperControl.FindNodePathAtPosition(_destinationRoot, contentMouseY, "", ref foundPath)) {
             return foundPath;
         }
         return null;
@@ -609,14 +609,14 @@ public class DestinationSchemaControl : SKControl {
         float contentMouseY = e.Y - (HeaderHeight + 8f + destinationVirtualScrollY);
         if (_destinationRoot != null) {
             float traversalY = 0f;
-            if (TryToggleNodeExpansion(_destinationRoot, contentMouseY, e.X, 4f, 0, ref traversalY)) {
+            if (SkiaMapperControl.TryToggleNodeExpansion(_destinationRoot, contentMouseY, e.X, 4f, 0, ref traversalY)) {
                 Invalidate();
                 this.Parent?.Invalidate();
                 return;
             }
 
             string matchedPath = string.Empty;
-            if (FindNodePathAtPosition(_destinationRoot, contentMouseY, "", ref matchedPath)) {
+            if (SkiaMapperControl.FindNodePathAtPosition(_destinationRoot, contentMouseY, "", ref matchedPath)) {
                 if (e.Button == MouseButtons.Right) {
                     _contextTargetNodePath = matchedPath;
                     _nodeContextMenu?.Show(this, e.Location);
@@ -653,51 +653,6 @@ public class DestinationSchemaControl : SKControl {
             Capture = false;
         }
     }
-
-    private bool TryToggleNodeExpansion(SchemaNode node, float contentMouseY, float mouseX, float treeLeftX, int currentDepth, ref float currentY) {
-        float nodeHeight = 22f;
-        float rowHeight = nodeHeight + 4f;
-
-        if (contentMouseY >= currentY && contentMouseY <= currentY + nodeHeight) {
-            float indentSpacing = 15f;
-            float glyphHitLeft = treeLeftX + 6f + (currentDepth * indentSpacing);
-            float glyphHitRight = glyphHitLeft + 20f;
-
-            if (node.Children != null && node.Children.Count > 0 && mouseX >= glyphHitLeft && mouseX <= glyphHitRight) {
-                node.IsExpanded = !node.IsExpanded;
-                return true;
-            }
-            return false;
-        }
-
-        currentY += rowHeight;
-        if (node.IsExpanded && node.Children != null) {
-            foreach (var child in node.Children) {
-                if (TryToggleNodeExpansion(child, contentMouseY, mouseX, treeLeftX, currentDepth + 1, ref currentY)) return true;
-            }
-        }
-        return false;
-    }
-
-    private static bool FindNodePathAtPosition(SchemaNode node, float mouseY, string parentPath, ref string foundPath) {
-        string currentPath = string.IsNullOrEmpty(parentPath) ? node.Name : $"{parentPath}/{node.Name}";
-        float halfHeight = (node.LastRenderedHeight > 0 ? node.LastRenderedHeight : 22f) / 2f;
-
-        if (node.IsExpanded && node.Children != null) {
-            foreach (var child in node.Children) {
-                if (FindNodePathAtPosition(child, mouseY, currentPath, ref foundPath)) return true;
-            }
-        }
-
-        float tolerance = halfHeight + 2f;
-        if (mouseY >= node.LastRenderedY - tolerance && mouseY <= node.LastRenderedY + tolerance) {
-            foundPath = currentPath;
-            return true;
-        }
-        return false;
-    }
-
-   
 
     private void BrowseDestinationFile() {
         string filter = "XML & EDI Files (*.xml;*.edi;*.txt)|*.xml;*.edi;*.txt|XML Files (*.xml)|*.xml|EDI Files (*.edi;*.txt)|*.edi;*.txt|All Files (*.*)|*.*";

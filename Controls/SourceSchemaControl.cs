@@ -1151,13 +1151,13 @@ namespace SkiaMapper.Controls {
             float contentMouseY = e.Y - (HeaderHeight + 8f + sourceVirtualScrollY);
             if (_sourceRoot != null) {
                 float traversalY = 0f;
-                if (TryToggleNodeExpansion(_sourceRoot, contentMouseY, e.X, 4f, 0, ref traversalY)) {
+                if (SkiaMapperControl.TryToggleNodeExpansion(_sourceRoot, contentMouseY, e.X, 4f, 0, ref traversalY)) {
                     Invalidate();
                     return;
                 }
 
                 string matchedPath = string.Empty;
-                if (FindNodePathAtPosition(_sourceRoot, contentMouseY, "", ref matchedPath)) {
+                if (SkiaMapperControl.FindNodePathAtPosition(_sourceRoot, contentMouseY, "", ref matchedPath)) {
                     if (_sourceNodeYCache.TryGetValue(matchedPath, out float contentY)) {
                         float screenY = HeaderHeight + 8f + sourceVirtualScrollY + contentY;
                         NodeDragStarted?.Invoke(this, (matchedPath, new SKPoint(Width, screenY)));
@@ -1618,51 +1618,6 @@ namespace SkiaMapper.Controls {
             dialog.CancelButton = cancelButton;
 
             return dialog.ShowDialog(this) == DialogResult.OK ? textBox.Text : null;
-        }
-
-        private bool TryToggleNodeExpansion(SchemaNode node, float contentMouseY, float mouseX, float treeLeftX, int currentDepth, ref float currentY) {
-            float nodeHeight = 22f;
-            float rowHeight = nodeHeight + 4f;
-
-            if (contentMouseY >= currentY && contentMouseY <= currentY + nodeHeight) {
-                float indentSpacing = 15f;
-                float glyphHitLeft = treeLeftX + 6f + (currentDepth * indentSpacing);
-                float glyphHitRight = glyphHitLeft + 20f;
-
-                if (node.Children != null && node.Children.Count > 0 && mouseX >= glyphHitLeft && mouseX <= glyphHitRight) {
-                    node.IsExpanded = !node.IsExpanded;
-                    return true;
-                }
-                return false;
-            }
-
-            currentY += rowHeight;
-            if (node.IsExpanded && node.Children != null) {
-                foreach (var child in node.Children) {
-                    if (TryToggleNodeExpansion(child, contentMouseY, mouseX, treeLeftX, currentDepth + 1, ref currentY)) {
-                        return true;
-                    }
-                }
-            }
-            return false;
-        }
-
-        private static bool FindNodePathAtPosition(SchemaNode node, float mouseY, string parentPath, ref string foundPath) {
-            string currentPath = string.IsNullOrEmpty(parentPath) ? node.Name : $"{parentPath}/{node.Name}";
-            float halfHeight = (node.LastRenderedHeight > 0 ? node.LastRenderedHeight : 22f) / 2f;
-
-            if (node.IsExpanded && node.Children != null) {
-                foreach (var child in node.Children) {
-                    if (FindNodePathAtPosition(child, mouseY, currentPath, ref foundPath)) return true;
-                }
-            }
-
-            float tolerance = halfHeight + 2f;
-            if (mouseY >= node.LastRenderedY - tolerance && mouseY <= node.LastRenderedY + tolerance) {
-                foundPath = currentPath;
-                return true;
-            }
-            return false;
         }
 
         private void OpenSourceViewer() {

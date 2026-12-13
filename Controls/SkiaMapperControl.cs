@@ -1711,6 +1711,51 @@ public class SkiaMapperControl : SKControl {
         return totalBranchHeight;
     }
 
+    internal static bool TryToggleNodeExpansion(SchemaNode node, float contentMouseY, float mouseX, float treeLeftX, int currentDepth, ref float currentY) {
+        const float nodeHeight = 22f;
+        const float rowHeight = nodeHeight + 4f;
+
+        if (contentMouseY >= currentY && contentMouseY <= currentY + nodeHeight) {
+            const float indentSpacing = 15f;
+            float glyphHitLeft = treeLeftX + 6f + (currentDepth * indentSpacing);
+            float glyphHitRight = glyphHitLeft + 20f;
+
+            if (node.Children != null && node.Children.Count > 0 && mouseX >= glyphHitLeft && mouseX <= glyphHitRight) {
+                node.IsExpanded = !node.IsExpanded;
+                return true;
+            }
+            return false;
+        }
+
+        currentY += rowHeight;
+        if (node.IsExpanded && node.Children != null) {
+            foreach (var child in node.Children) {
+                if (TryToggleNodeExpansion(child, contentMouseY, mouseX, treeLeftX, currentDepth + 1, ref currentY)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    internal static bool FindNodePathAtPosition(SchemaNode node, float mouseY, string parentPath, ref string foundPath) {
+        string currentPath = string.IsNullOrEmpty(parentPath) ? node.Name : $"{parentPath}/{node.Name}";
+        float halfHeight = (node.LastRenderedHeight > 0 ? node.LastRenderedHeight : 22f) / 2f;
+
+        if (node.IsExpanded && node.Children != null) {
+            foreach (var child in node.Children) {
+                if (FindNodePathAtPosition(child, mouseY, currentPath, ref foundPath)) return true;
+            }
+        }
+
+        float tolerance = halfHeight + 2f;
+        if (mouseY >= node.LastRenderedY - tolerance && mouseY <= node.LastRenderedY + tolerance) {
+            foundPath = currentPath;
+            return true;
+        }
+        return false;
+    }
+
     private SKPoint GetSourceEndpointLocation(ConnectionEndpoint source) {
         if (source == null) return SKPoint.Empty;
 
