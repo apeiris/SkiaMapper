@@ -121,5 +121,15 @@ Tracks codebase size across iterations.
       <td align="right">66</td>
       <td align="right">54,903.0 KB (~53.6 MB)</td>
     </tr>
+    <tr>
+      <td align="left">2026-12-12</td>
+      <td align="left"><code>3b71d5c</code></td>
+      <td align="left">refactor: deduplicate schema tree hit-testing and remove unreachable log</td>
+      <td align="right">28</td>
+      <td align="right">8,915</td>
+      <td align="right">11,457</td>
+      <td align="right">66</td>
+      <td align="right">54,901.5 KB (~53.6 MB)</td>
+    </tr>
   </tbody>
 </table>
