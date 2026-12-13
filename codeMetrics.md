@@ -1,4 +1,8 @@
-# Code Metrics
+string helpText =
+    $"Load an existing X12 payload (.TXT, .EDI) to automatically infer and populate the appropriate destination schema before wiring fields from the source document.\r\n\r\n" +
+    $"• Loaded files are retained in: {WorkspaceStateFilePath}\r\n" +
+    "• Right-click any element or attribute to assign a constant value or clear a mapping.\r\n" +
+    "• Mapped nodes highlight in green, constant values show an amber badge, and unmapped fields remain grey.";# Code Metrics
 
 Tracks codebase size across iterations.
 
@@ -106,6 +110,16 @@ Tracks codebase size across iterations.
       <td align="right">11,423</td>
       <td align="right">65</td>
       <td align="right">54,900.2 KB (~53.6 MB)</td>
+    </tr>
+    <tr>
+      <td align="left">2026-12-12</td>
+      <td align="left"><code>c5ddd4a</code></td>
+      <td align="left">feat: add constant length indicator, panel help popups, full-name XSLT export, and X12NetCore EDI inference</td>
+      <td align="right">28</td>
+      <td align="right">8,961</td>
+      <td align="right">11,493</td>
+      <td align="right">66</td>
+      <td align="right">54,903.0 KB (~53.6 MB)</td>
     </tr>
   </tbody>
 </table>
