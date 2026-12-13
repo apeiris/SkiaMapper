@@ -55,7 +55,20 @@ namespace SkiaMapper.Services {
             try {
                 _instanceFallbackParameterCache.Clear();
                 string xsltOutput = CompileXsltPayload();
-                string xsltName = "CanvasMapExport.xslt";
+                string srcName = Path.GetFileName(MainForm.SourcePath);
+                string destName = Path.GetFileName(MainForm.DestinationPath);
+                string xsltFileName = (!string.IsNullOrWhiteSpace(srcName), !string.IsNullOrWhiteSpace(destName)) switch {
+                    (true, true) => $"{srcName}_{destName}.xslt",
+                    (true, false) => $"{srcName}_Map.xslt",
+                    (false, true) => $"Map_{destName}.xslt",
+                    _ => "CanvasMapExport.xslt"
+                };
+                string targetDir = Path.GetDirectoryName(MainForm.DestinationPath)
+                    ?? Path.GetDirectoryName(MainForm.SourcePath)
+                    ?? string.Empty;
+                string xsltName = string.IsNullOrWhiteSpace(targetDir)
+                    ? xsltFileName
+                    : Path.Combine(targetDir, xsltFileName);
                 // FIX: Use UTF8Encoding with false to omit the BOM header bytes
                 File.WriteAllText(xsltName, xsltOutput,new UTF8Encoding(false));
                 MainForm.XsltPath = xsltName;
@@ -279,10 +292,6 @@ namespace SkiaMapper.Services {
                 }
                 currentNode.IsConstant = true;
                 currentNode.ConstantValue = dc.Value ?? string.Empty;
-            }
-
-            if (rootNode.Children.TryGetValue("Interchange", out var interchangeNode)) {
-                EnsureX12EnvelopeNodes(interchangeNode);
             }
 
             foreach (var child in OrderChildrenBySchema(rootNode.Children.Values, string.Empty, string.Empty)) {
@@ -527,48 +536,6 @@ namespace SkiaMapper.Services {
                 .ToList();
         }
 
-        private static void EnsureX12EnvelopeNodes(XsltTreeNode interchangeNode) {
-            if (!interchangeNode.Children.TryGetValue("ISA", out var isaNode)) {
-                isaNode = new XsltTreeNode { Name = "ISA" };
-                interchangeNode.Children["ISA"] = isaNode;
-            }
-
-            // Nest any legacy sibling FunctionGroup/IEA nodes under ISA
-            var siblingsToNest = interchangeNode.Children
-                .Where(kvp => !kvp.Value.IsAttribute && !string.Equals(kvp.Key, "ISA", StringComparison.OrdinalIgnoreCase))
-                .ToList();
-            foreach (var kvp in siblingsToNest) {
-                interchangeNode.Children.Remove(kvp.Key);
-                if (!isaNode.Children.ContainsKey(kvp.Key)) {
-                    isaNode.Children[kvp.Key] = kvp.Value;
-                }
-            }
-
-            if (!isaNode.Children.TryGetValue("FunctionGroup", out var fgNode)) {
-                fgNode = new XsltTreeNode { Name = "FunctionGroup" };
-                isaNode.Children["FunctionGroup"] = fgNode;
-            }
-            if (!fgNode.Children.ContainsKey("GS")) {
-                fgNode.Children["GS"] = new XsltTreeNode { Name = "GS" };
-            }
-            if (!fgNode.Children.TryGetValue("Transaction", out var txNode)) {
-                txNode = new XsltTreeNode { Name = "Transaction" };
-                fgNode.Children["Transaction"] = txNode;
-            }
-            if (!txNode.Children.ContainsKey("ST")) {
-                txNode.Children["ST"] = new XsltTreeNode { Name = "ST" };
-            }
-            if (!txNode.Children.ContainsKey("SE")) {
-                txNode.Children["SE"] = new XsltTreeNode { Name = "SE" };
-            }
-            if (!fgNode.Children.ContainsKey("GE")) {
-                fgNode.Children["GE"] = new XsltTreeNode { Name = "GE" };
-            }
-            if (!isaNode.Children.ContainsKey("IEA")) {
-                isaNode.Children["IEA"] = new XsltTreeNode { Name = "IEA" };
-            }
-        }
-
         private static Dictionary<string, int> BuildDestinationSchemaOrderMap(string? destinationPath) {
             var orderMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             if (string.IsNullOrWhiteSpace(destinationPath) || !File.Exists(destinationPath)) {
@@ -600,23 +567,8 @@ namespace SkiaMapper.Services {
                         orderMap.TryAdd(attrPath, seq++);
                     }
 
-                    bool nestUnderIsa = string.IsNullOrEmpty(parentPath) &&
-                                        string.Equals(segName, "Interchange", StringComparison.OrdinalIgnoreCase) &&
-                                        elem.Elements().Any(e => string.Equals(e.Name.LocalName, "ISA", StringComparison.OrdinalIgnoreCase));
-
-                    if (nestUnderIsa) {
-                        var isaElem = elem.Elements().First(e => string.Equals(e.Name.LocalName, "ISA", StringComparison.OrdinalIgnoreCase));
-                        Walk(isaElem, fullPath);
-                        string isaPath = $"{fullPath}/ISA";
-                        foreach (var child in elem.Elements()) {
-                            if (child != isaElem) {
-                                Walk(child, isaPath);
-                            }
-                        }
-                    } else {
-                        foreach (var child in elem.Elements()) {
-                            Walk(child, fullPath);
-                        }
+                    foreach (var child in elem.Elements()) {
+                        Walk(child, fullPath);
                     }
                 }
 

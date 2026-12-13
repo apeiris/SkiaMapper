@@ -1,6 +1,4 @@
 ﻿using Microsoft.CodeAnalysis.CSharp.Syntax;
-using OopFactory.X12.Parsing;
-using OopFactory.X12.Parsing.Model;
 using SkiaMapper.Forms;
 using SkiaMapper.Models;
 using SkiaSharp;
@@ -80,6 +78,7 @@ public class SkiaMapperControl : SKControl {
     private SKRect executeXsltBtnRect;
     private SKRect xsltFileEllipsisRect;
     private SKRect showOutputCheckboxRect;
+    private SKRect toolboxHelpRect;
 
     private bool showOutputChecked = true;
 
@@ -318,6 +317,16 @@ public class SkiaMapperControl : SKControl {
             Top = 38,
             Width = 380
         };
+        var lengthLabel = new Label {
+            Text = $"Length: {initialValue.Length}",
+            Left = 12,
+            Top = 81,
+            Width = 210,
+            ForeColor = Color.DimGray
+        };
+        textBox.TextChanged += (s, e) => {
+            lengthLabel.Text = $"Length: {textBox.Text.Length}";
+        };
         var okBtn = new Button {
             Text = "OK",
             DialogResult = DialogResult.OK,
@@ -333,7 +342,7 @@ public class SkiaMapperControl : SKControl {
             Width = 75
         };
 
-        dialog.Controls.AddRange(new Control[] { label, textBox, okBtn, cancelBtn });
+        dialog.Controls.AddRange(new Control[] { label, textBox, lengthLabel, okBtn, cancelBtn });
         dialog.AcceptButton = okBtn;
         dialog.CancelButton = cancelBtn;
 
@@ -880,6 +889,15 @@ public class SkiaMapperControl : SKControl {
         canvas.DrawLine(clearBtnRect.Left, clearBtnRect.Top + 3f, clearBtnRect.Right, clearBtnRect.Top + 3f, iconStrokePaint);
         canvas.DrawRect(new SKRect(currentButtonRightEdge - 3f, clearBtnRect.Top, currentButtonRightEdge + 3f, clearBtnRect.Top + 3f), iconStrokePaint);
 
+        currentButtonRightEdge -= 28f;
+        toolboxHelpRect = new SKRect(currentButtonRightEdge - 9f, row1CenterY - 9f, currentButtonRightEdge + 9f, row1CenterY + 9f);
+        using (var helpBg = new SKPaint { Color = new SKColor(210, 220, 235), Style = SKPaintStyle.Fill, IsAntialias = true })
+        using (var helpBorder = new SKPaint { Color = new SKColor(150, 165, 185), Style = SKPaintStyle.Stroke, StrokeWidth = 1f, IsAntialias = true })
+        using (var helpFont = new SKFont(SKTypeface.FromFamilyName("Segoe UI", SKFontStyleWeight.Bold, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright), 11f))
+        using (var helpText = new SKPaint { Color = new SKColor(40, 50, 70), IsAntialias = true }) {
+            HelpNotePopup.DrawHelpButton(canvas, toolboxHelpRect, helpBg, helpBorder, helpFont, helpText);
+        }
+
         if (isPaletteExpanded) {
             float row2CenterY = paletteBounds.Top + row1Height + (row1Height / 2f);
             float row2LeftX = paletteBounds.Left + 12f;
@@ -1207,6 +1225,18 @@ public class SkiaMapperControl : SKControl {
 
                 case var loc when executeXsltBtnRect.Contains(loc.X, loc.Y):
                     BtnExecuteTransform_Click(this, EventArgs.Empty);
+                    return;
+
+                case var loc when toolboxHelpRect.Contains(loc.X, loc.Y):
+                    HelpNotePopup.ShowHelp(
+                        this,
+                        toolboxHelpRect,
+                        "Mapping Canvas & Toolbox",
+                        "Drag functoids from this toolbox onto the center canvas to transform, format, or combine values between Source and Destination.\r\n\r\n" +
+                        "• Double-click or right-click any canvas functoid to view or edit its C# script; changes apply immediately to the current XSLT.\r\n" +
+                        "• Customize the toolbox by editing BuiltInFunctoids.xml to add or modify functoid definitions.\r\n" +
+                        "• Use Save / Load to export or reopen mapping projects, and Execute to compile the XSLT and preview the output."
+                        );
                     return;
 
                 case var loc when clearBtnRect.Contains(loc.X, loc.Y):
@@ -1882,7 +1912,6 @@ public class SkiaMapperControl : SKControl {
                     }
                 }
 
-                NormalizeLegacyX12DestinationPaths(DestinationRoot, Connections, state.DestinationConstants);
                 DestinationPanelControl?.SetConstants(state.DestinationConstants);
 
                 SyncConnectedSourcePaths();
@@ -1894,46 +1923,6 @@ public class SkiaMapperControl : SKControl {
             ErrorHelper.HandleException(ex, "Failed to load mapping project");
         }
         return false;
-    }
-
-    private static void NormalizeLegacyX12DestinationPaths(
-        SchemaNode? destRoot,
-        IList<MappingConnection> connections,
-        IList<DestinationConstant>? constants) {
-        if (destRoot == null || !string.Equals(destRoot.Name, "Interchange", StringComparison.OrdinalIgnoreCase)) {
-            return;
-        }
-        var isaNode = destRoot.Children.FirstOrDefault(c =>
-            !c.IsAttribute && string.Equals(c.Name, "ISA", StringComparison.OrdinalIgnoreCase));
-        if (isaNode == null || !isaNode.Children.Any(c => !c.IsAttribute && string.Equals(c.Name, "FunctionGroup", StringComparison.OrdinalIgnoreCase))) {
-            return;
-        }
-
-        static string RewritePath(string path) {
-            if (string.IsNullOrEmpty(path)) return path;
-            if (!path.StartsWith("Interchange/", StringComparison.OrdinalIgnoreCase)) return path;
-            string rest = path.Substring("Interchange/".Length);
-            if (rest.StartsWith("@", StringComparison.Ordinal) ||
-                rest.Equals("ISA", StringComparison.OrdinalIgnoreCase) ||
-                rest.StartsWith("ISA/", StringComparison.OrdinalIgnoreCase)) {
-                return path;
-            }
-            return $"Interchange/ISA/{rest}";
-        }
-
-        foreach (var conn in connections) {
-            if (conn.Target?.Type == ConnectionEndpointType.DestinationNode && !string.IsNullOrEmpty(conn.Target.NodePath)) {
-                conn.Target.NodePath = RewritePath(conn.Target.NodePath);
-            }
-        }
-
-        if (constants != null) {
-            foreach (var dc in constants) {
-                if (!string.IsNullOrEmpty(dc.NodePath)) {
-                    dc.NodePath = RewritePath(dc.NodePath);
-                }
-            }
-        }
     }
 
     private void RehydrateFromXslt(string xsltPath) {

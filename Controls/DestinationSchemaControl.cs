@@ -1,4 +1,5 @@
-﻿using SkiaMapper.Forms;
+﻿using PdfiumViewer;
+using SkiaMapper.Forms;
 using SkiaMapper.Models;
 using SkiaSharp;
 using SkiaSharp.Views.Desktop;
@@ -79,6 +80,7 @@ public class DestinationSchemaControl : SKControl {
     private SKRect destinationFileViewRect;
     private SKRect destinationFileEditRect;
     private SKRect destinationFindRect;
+    private SKRect destinationHelpRect;
     private const float HeaderHeight = 32f;
 
     private readonly HashSet<string> _searchMatches = new(StringComparer.Ordinal);
@@ -219,18 +221,6 @@ public class DestinationSchemaControl : SKControl {
             bool isAttributeTarget = segments[^1].Trim().StartsWith("@", StringComparison.Ordinal);
             int lastElementIndex = isAttributeTarget ? segments.Length - 2 : segments.Length - 1;
             CollectMatchingElements(doc.DocumentElement, segments, 1, lastElementIndex, targetElements);
-
-            if (targetElements.Count == 0 &&
-                segments.Length >= 3 &&
-                string.Equals(segments[0].Trim(), "Interchange", StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(segments[1].Trim(), "ISA", StringComparison.OrdinalIgnoreCase) &&
-                !segments[2].Trim().StartsWith("ISA", StringComparison.OrdinalIgnoreCase)) {
-                var flatSegments = new string[segments.Length - 1];
-                flatSegments[0] = segments[0];
-                Array.Copy(segments, 2, flatSegments, 1, segments.Length - 2);
-                int flatLastIndex = isAttributeTarget ? flatSegments.Length - 2 : flatSegments.Length - 1;
-                CollectMatchingElements(doc.DocumentElement, flatSegments, 1, flatLastIndex, targetElements);
-            }
 
             if (targetElements.Count == 0) return;
 
@@ -377,6 +367,7 @@ public class DestinationSchemaControl : SKControl {
         destinationFileViewRect = new SKRect(destinationFileEllipsisRect.Left - btnWidth - 4f, destinationFileEllipsisRect.Top, destinationFileEllipsisRect.Left - 4f, destinationFileEllipsisRect.Bottom);
         destinationFileEditRect = new SKRect(destinationFileViewRect.Left - btnWidth - 4f, destinationFileViewRect.Top, destinationFileViewRect.Left - 4f, destinationFileViewRect.Bottom);
         destinationFindRect = new SKRect(destinationFileEditRect.Left - btnWidth - 4f, destinationFileEditRect.Top, destinationFileEditRect.Left - 4f, destinationFileEditRect.Bottom);
+        destinationHelpRect = new SKRect(destinationFindRect.Left - btnWidth - 4f, destinationFindRect.Top, destinationFindRect.Left - 4f, destinationFindRect.Bottom);
 
         using (var btnBg = new SKPaint { Color = new SKColor(210, 220, 235), Style = SKPaintStyle.Fill, IsAntialias = true })
         using (var btnBorder = new SKPaint { Color = new SKColor(160, 175, 195), Style = SKPaintStyle.Stroke, StrokeWidth = 1f, IsAntialias = true })
@@ -414,9 +405,11 @@ public class DestinationSchemaControl : SKControl {
             }
             canvas.DrawRoundRect(destinationFindRect, 3f, 3f, btnBorder);
             SchemaFindDialog.DrawFindIcon(canvas, destinationFindRect, iconStroke);
+
+            HelpNotePopup.DrawHelpButton(canvas, destinationHelpRect, btnBg, btnBorder, _headerButtonFont, btnTextPaint);
         }
 
-        SKRect labelClipRect = new SKRect(0, 0, destinationFindRect.Left - 4f, HeaderHeight);
+        SKRect labelClipRect = new SKRect(0, 0, destinationHelpRect.Left - 4f, HeaderHeight);
         string activeDestPath = !string.IsNullOrWhiteSpace(_destinationPath) ? _destinationPath : MainForm.DestinationPath;
         string baseLabelText = !string.IsNullOrWhiteSpace(activeDestPath)
             ? $"Destination Document: {Path.GetFileName(activeDestPath)}"
@@ -582,6 +575,19 @@ public class DestinationSchemaControl : SKControl {
                 ShowFindDialog();
                 return;
             }
+            if (destinationHelpRect.Contains(e.X, e.Y)) {
+                string helpText =
+            $"Load an existing X12 payload (.TXT, .EDI) to automatically infer and populate the appropriate destination schema before wiring fields from the source document.\r\n\r\n" +
+            $"• Loaded files are retained in: {MainForm.WorkspaceStateFilePath}\r\n" +
+            "• Right-click any element or attribute to assign a constant value or clear a mapping.\r\n" +
+            "• Mapped nodes highlight in green, constant values show an amber badge, and unmapped fields remain grey.";
+                HelpNotePopup.ShowHelp(
+                    this,
+                    destinationHelpRect,
+                    "Destination Panel",
+                    helpText);
+                    return;
+            }
             return;
         }
 
@@ -695,24 +701,18 @@ public class DestinationSchemaControl : SKControl {
 
     private void BrowseDestinationFile() {
         string filter = "XML & EDI Files (*.xml;*.edi;*.txt)|*.xml;*.edi;*.txt|XML Files (*.xml)|*.xml|EDI Files (*.edi;*.txt)|*.edi;*.txt|All Files (*.*)|*.*";
-        using var ofd = new OpenFileDialog { Filter = filter, Title = "Select Destination Target XML or EDI Schema" };
+        using var ofd = new OpenFileDialog { Filter = filter, Title = "Select Destination(Target) XML or EDI payload" };
         if (ofd.ShowDialog() == DialogResult.OK) {
             string filePath = ofd.FileName;
 
             if (filePath.EndsWith(".edi", StringComparison.OrdinalIgnoreCase) || filePath.EndsWith(".txt", StringComparison.OrdinalIgnoreCase)) {
                 try {
-                    OopFactory.X12.Parsing.X12Parser parser = new();
-                    using Stream reader = new FileStream(filePath, FileMode.Open, FileAccess.Read);
-                    var interchanges = parser.ParseMultiple(reader);
-                    var firstInterchange = interchanges.FirstOrDefault();
-                    if (firstInterchange == null) {
+                    string? convertedXmlPath = MainForm.ConvertEdiFileToXml(filePath, nameof(BrowseDestinationFile));
+                    if (convertedXmlPath == null) {
                         MessageBox.Show("No EDI interchanges were found in the selected file.", "EDI Parse Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                         return;
                     }
-                    string xml = firstInterchange.Serialize();
-                    filePath = Path.ChangeExtension(filePath, ".xml");
-                    File.WriteAllText(filePath, xml);
-                    MainForm.LogSink?.Invoke($"Saved converted EDI XML: {filePath}", "INFO", nameof(BrowseDestinationFile));
+                    filePath = convertedXmlPath;
                 } catch (Exception ex) {
                     MessageBox.Show($"Failed to parse EDI file:\n{ex.Message}", "EDI Parse Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
                     return;

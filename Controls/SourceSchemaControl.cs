@@ -1,5 +1,4 @@
-﻿using OopFactory.X12.Parsing;
-using PdfiumViewer;
+﻿using PdfiumViewer;
 using SkiaMapper.Adapters;
 using SkiaMapper.Forms;
 using SkiaMapper.Models;
@@ -135,6 +134,7 @@ namespace SkiaMapper.Controls {
         private SKRect sourceFileViewRect;
         private SKRect sourceFileEditRect;
         private SKRect sourceFindRect;
+        private SKRect sourceHelpRect;
         private readonly HashSet<string> _searchMatches = new(StringComparer.Ordinal);
         private List<string> _orderedSearchMatches = new();
         private string? _activeSearchMatchPath;
@@ -653,6 +653,7 @@ namespace SkiaMapper.Controls {
             sourceFileViewRect = new SKRect(sourceFileEllipsisRect.Left - btnWidth - 4f, sourceFileEllipsisRect.Top, sourceFileEllipsisRect.Left - 4f, sourceFileEllipsisRect.Bottom);
             sourceFileEditRect = new SKRect(sourceFileViewRect.Left - btnWidth - 4f, sourceFileViewRect.Top, sourceFileViewRect.Left - 4f, sourceFileViewRect.Bottom);
             sourceFindRect = new SKRect(sourceFileEditRect.Left - btnWidth - 4f, sourceFileEditRect.Top, sourceFileEditRect.Left - 4f, sourceFileEditRect.Bottom);
+            sourceHelpRect = new SKRect(sourceFindRect.Left - btnWidth - 4f, sourceFindRect.Top, sourceFindRect.Left - 4f, sourceFindRect.Bottom);
 
             using (var btnBg = new SKPaint { Color = new SKColor(210, 220, 235), Style = SKPaintStyle.Fill, IsAntialias = true })
             using (var btnBorder = new SKPaint { Color = new SKColor(160, 175, 195), Style = SKPaintStyle.Stroke, StrokeWidth = 1f, IsAntialias = true })
@@ -694,10 +695,13 @@ namespace SkiaMapper.Controls {
                 }
                 canvas.DrawRoundRect(sourceFindRect, 3f, 3f, btnBorder);
                 SchemaFindDialog.DrawFindIcon(canvas, sourceFindRect, iconStroke);
+
+                // Help button (?)
+                HelpNotePopup.DrawHelpButton(canvas, sourceHelpRect, btnBg, btnBorder, _headerButtonFont, btnTextPaint);
             }
 
             // Header Label Text
-            SKRect labelClipRect = new SKRect(0, 0, sourceFindRect.Left - 4f, HeaderHeight);
+            SKRect labelClipRect = new SKRect(0, 0, sourceHelpRect.Left - 4f, HeaderHeight);
             string sourceLabelText = !string.IsNullOrWhiteSpace(_sourcePath) ? $"Source: {Path.GetFileName(_sourcePath)}" : "Source Document";
 
             canvas.Save();
@@ -1100,6 +1104,16 @@ namespace SkiaMapper.Controls {
                 }
                 if (sourceFindRect.Contains(e.X, e.Y)) {
                     ShowFindDialog();
+                    return;
+                }
+                if (sourceHelpRect.Contains(e.X, e.Y)) {
+                    HelpNotePopup.ShowHelp(
+                        this,
+                        sourceHelpRect,
+                        "Source Panel",
+                        "Load a source specimen document (XML, XSD, EDI/X12, or PDF) to map data from.\r\n\r\n" +
+                        "• XML/XSD/EDI: Drag from any element or attribute onto a functoid or destination node.\r\n" +
+                        "• PDF: Click and drag to mark fields, tables, or repeating loops, then drag from a region's right-edge port.");
                     return;
                 }
                 return;
@@ -1669,14 +1683,13 @@ namespace SkiaMapper.Controls {
 
                 if (filePath.EndsWith(".edi", StringComparison.OrdinalIgnoreCase) || filePath.EndsWith(".txt", StringComparison.OrdinalIgnoreCase)) {
                     try {
-                        OopFactory.X12.Parsing.X12Parser parser = new();
-                        using Stream reader = new FileStream(filePath, FileMode.Open, FileAccess.Read);
-                        var interchanges = parser.ParseMultiple(reader);
-                        string xml = interchanges.First().Serialize();
-                        filePath = Path.ChangeExtension(filePath, ".xml");
-                        File.WriteAllText(filePath, xml);
-                        MainForm.LogSink?.Invoke($"Saved converted EDI XML: {filePath}", "INFO", nameof(BrowseSourceFile));
-                    } catch { }
+                        string? convertedXmlPath = MainForm.ConvertEdiFileToXml(filePath, nameof(BrowseSourceFile));
+                        if (convertedXmlPath != null) {
+                            filePath = convertedXmlPath;
+                        }
+                    } catch (Exception ex) {
+                        MainForm.LogSink?.Invoke($"Failed to parse EDI file '{filePath}': {ex.Message}", "WARN", nameof(BrowseSourceFile));
+                    }
                 }
 
                 try {

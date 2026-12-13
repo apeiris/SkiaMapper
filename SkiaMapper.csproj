@@ -14,7 +14,8 @@
 		<PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.12.0" />
 		<PackageReference Include="Microsoft.CodeAnalysis.CSharp.Scripting" Version="5.12.0" />
 		<PackageReference Include="Microsoft.Data.SqlClient" Version="8.0.0" />
-		<PackageReference Include="OopFactory.X12" Version="3.0.8.1" />
+		<!--<PackageReference Include="OopFactory.X12" Version="3.0.8.1" />-->
+		<PackageReference Include="X12NetCore" Version="1.0.0" />
 		<PackageReference Include="PdfiumViewer" Version="2.13.0" />
 		<PackageReference Include="PdfiumViewer.Native.x86_64.no_v8-no_xfa" Version="2018.4.8.256" />
 		<PackageReference Include="SkiaSharp" Version="4.159.0-rc.2.26576.7" />

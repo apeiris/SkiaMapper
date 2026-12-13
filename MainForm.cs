@@ -139,7 +139,7 @@ namespace SkiaMapper {
             btnClearLog.Click += (s, e) => rtbLog.Clear();
 
         }
-        private static string WorkspaceStateFilePath => Path.Combine(
+        public static string WorkspaceStateFilePath => Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "SkiaMapper",
             "last_workspace.xml");
@@ -321,6 +321,21 @@ namespace SkiaMapper {
                 }
             }
         }
+        public static string? ConvertEdiFileToXml(string ediFilePath, string caller) {
+            var parser = new X12Parser.Parsing.X12Parser();
+            using Stream reader = new FileStream(ediFilePath, FileMode.Open, FileAccess.Read);
+            var interchanges = parser.ParseMultiple(reader);
+            var firstInterchange = interchanges.FirstOrDefault();
+            if (firstInterchange == null) {
+                return null;
+            }
+            string xml = firstInterchange.Serialize();
+            string xmlPath = Path.ChangeExtension(ediFilePath, ".xml");
+            File.WriteAllText(xmlPath, xml, new System.Text.UTF8Encoding(false));
+            LogSink?.Invoke($"Saved converted EDI XML: {xmlPath}", "INFO", caller);
+            return xmlPath;
+        }
+
         public static XmlDocument LoadXmlDocumentWithFallback(string filePath, bool preserveWhitespace = false) {
             var doc = new XmlDocument { PreserveWhitespace = preserveWhitespace };
             try {
@@ -478,36 +493,7 @@ namespace SkiaMapper {
                 }
             }
 
-            if (depth == 0 && string.Equals(node.Name, "Interchange", StringComparison.OrdinalIgnoreCase)) {
-                NestX12EnvelopeUnderIsa(node);
-            }
-
             return node;
-        }
-
-        private static void NestX12EnvelopeUnderIsa(SchemaNode interchangeNode) {
-            var isaNode = interchangeNode.Children.FirstOrDefault(c =>
-                !c.IsAttribute && string.Equals(c.Name, "ISA", StringComparison.OrdinalIgnoreCase));
-            if (isaNode == null) return;
-
-            var siblingsToNest = interchangeNode.Children
-                .Where(c => !c.IsAttribute && c != isaNode)
-                .ToList();
-            if (siblingsToNest.Count == 0) return;
-
-            foreach (var child in siblingsToNest) {
-                interchangeNode.Children.Remove(child);
-                IncrementNodeDepth(child, 1);
-                isaNode.Children.Add(child);
-            }
-        }
-
-        private static void IncrementNodeDepth(SchemaNode node, int delta) {
-            node.Depth += delta;
-            if (node.Children == null) return;
-            foreach (var child in node.Children) {
-                IncrementNodeDepth(child, delta);
-            }
         }
 
         private static void MergeSchemaNodes(SchemaNode target, SchemaNode source) {
@@ -611,11 +597,11 @@ namespace SkiaMapper {
 
                 string jsonString = File.ReadAllText(filePath);
                 LogSink?.Invoke($"Loaded JSON schema: {filePath}", "INFO", nameof(LoadSavedSchema));
-                var options = new JsonSerializerOptions {
-                    PropertyNameCaseInsensitive = true
-                };
+                var options = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
 
-                return JsonSerializer.Deserialize<SchemaNode>(jsonString, options);
+                SchemaNode? rootNode = JsonSerializer.Deserialize<SchemaNode>(jsonString, options);
+
+                return rootNode;  
             }
         }
     }
