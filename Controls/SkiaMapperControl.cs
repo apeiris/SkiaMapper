@@ -239,6 +239,10 @@ public class SkiaMapperControl : SKControl {
             ResetCanvasState();
         };
 
+        DestinationPanelControl.DestinationSchemaEdited += (s, args) => {
+            PreserveMappingsAfterDestinationEdit();
+        };
+
         DestinationPanelControl.SetConstantRequested += (s, nodePath) => {
             PromptAndAttachConstantToDestination(nodePath);
         };
@@ -372,8 +376,97 @@ public class SkiaMapperControl : SKControl {
         contextTargetConnection = null;
         isCanvasDirty = false;
         SourcePanelControl?.SetDraggingNodePath(null);
+        SourcePanelControl?.SetHighlightedWireSourcePaths(null);
         SyncConnectedSourcePaths();
         Invalidate();
+    }
+
+    private void PreserveMappingsAfterDestinationEdit() {
+        var validDestPaths = new HashSet<string>(StringComparer.Ordinal);
+        CollectSchemaNodePaths(DestinationRoot, string.Empty, validDestPaths);
+
+        var staleConnections = Connections
+            .Where(c => c.Target?.Type == ConnectionEndpointType.DestinationNode &&
+                        (string.IsNullOrWhiteSpace(c.Target.NodePath) || !validDestPaths.Contains(c.Target.NodePath)))
+            .ToList();
+
+        if (staleConnections.Count > 0) {
+            foreach (var conn in staleConnections) {
+                if (ReferenceEquals(contextTargetConnection, conn)) contextTargetConnection = null;
+                if (ReferenceEquals(selectedConnection, conn)) SetSelectedConnection(null);
+                Connections.Remove(conn);
+            }
+            isCanvasDirty = true;
+        }
+
+        DestinationPanelControl?.PruneConstantsNotIn(validDestPaths);
+        SyncConnectedSourcePaths();
+        SyncHighlightedWireToSourcePanel();
+        DestinationPanelControl?.Invalidate();
+        Invalidate();
+    }
+
+    private static void CollectSchemaNodePaths(SchemaNode? node, string parentPath, HashSet<string> paths) {
+        if (node == null) return;
+        string currentPath = string.IsNullOrEmpty(parentPath) ? node.Name : $"{parentPath}/{node.Name}";
+        paths.Add(currentPath);
+        if (node.Children != null) {
+            foreach (var child in node.Children) {
+                CollectSchemaNodePaths(child, currentPath, paths);
+            }
+        }
+    }
+
+    private void SetSelectedConnection(MappingConnection? conn) {
+        selectedConnection = conn;
+        if (conn != null) {
+            selectedCanvasInstance = null;
+        }
+        SyncHighlightedWireToSourcePanel();
+        Invalidate();
+    }
+
+    private void SyncHighlightedWireToSourcePanel() {
+        if (SourcePanelControl == null) return;
+
+        if (selectedConnection == null) {
+            SourcePanelControl.SetHighlightedWireSourcePaths(null);
+            return;
+        }
+
+        var sourcePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var visitedFunctoids = new HashSet<Guid>();
+        var functoidQueue = new Queue<Guid>();
+
+        if (selectedConnection.Source?.Type == ConnectionEndpointType.SourceNode &&
+            !string.IsNullOrWhiteSpace(selectedConnection.Source.NodePath)) {
+            sourcePaths.Add(selectedConnection.Source.NodePath);
+        } else if (selectedConnection.Source?.Type == ConnectionEndpointType.Functoid &&
+                   selectedConnection.Source.FunctoidInstanceId.HasValue) {
+            functoidQueue.Enqueue(selectedConnection.Source.FunctoidInstanceId.Value);
+        }
+
+        while (functoidQueue.Count > 0) {
+            Guid fid = functoidQueue.Dequeue();
+            if (!visitedFunctoids.Add(fid)) continue;
+
+            foreach (var incoming in Connections) {
+                if (incoming.Target?.Type != ConnectionEndpointType.Functoid ||
+                    incoming.Target.FunctoidInstanceId != fid) {
+                    continue;
+                }
+
+                if (incoming.Source?.Type == ConnectionEndpointType.SourceNode &&
+                    !string.IsNullOrWhiteSpace(incoming.Source.NodePath)) {
+                    sourcePaths.Add(incoming.Source.NodePath);
+                } else if (incoming.Source?.Type == ConnectionEndpointType.Functoid &&
+                           incoming.Source.FunctoidInstanceId.HasValue) {
+                    functoidQueue.Enqueue(incoming.Source.FunctoidInstanceId.Value);
+                }
+            }
+        }
+
+        SourcePanelControl.SetHighlightedWireSourcePaths(sourcePaths);
     }
 
     private void SyncConnectedSourcePaths() {
@@ -568,35 +661,43 @@ public class SkiaMapperControl : SKControl {
         return totalHeight;
     }
 
+    private void RemoveFunctoidAndConnections(FunctoidInstance instance) {
+        Guid targetId = instance.Id;
+        var connectionsToRemove = Connections.Where(c =>
+            (c.Source?.Type == ConnectionEndpointType.Functoid && c.Source.FunctoidInstanceId == targetId) ||
+            (c.Target?.Type == ConnectionEndpointType.Functoid && c.Target.FunctoidInstanceId == targetId)
+        ).ToArray();
+
+        foreach (var connection in connectionsToRemove) {
+            RemoveConnection(connection);
+        }
+
+        ActiveFunctoids.Remove(instance);
+        if (selectedCanvasInstance == instance) selectedCanvasInstance = null;
+        if (contextTargetInstance == instance) contextTargetInstance = null;
+        Invalidate();
+    }
+
+    private void RemoveConnection(MappingConnection connection) {
+        bool wasSelected = ReferenceEquals(selectedConnection, connection);
+        Connections.Remove(connection);
+        if (ReferenceEquals(contextTargetConnection, connection)) contextTargetConnection = null;
+        if (wasSelected) {
+            SetSelectedConnection(null);
+        } else {
+            Invalidate();
+        }
+    }
+
     private void DeleteFunctoidItem_Click(object? sender, EventArgs e) {
         if (contextTargetInstance != null) {
-            string targetId = contextTargetInstance.Id.ToString();
-            var connectionsToRemove = Connections.Where(c =>
-                (c.Source?.Type == ConnectionEndpointType.Functoid && c.Source.FunctoidInstanceId?.ToString() == targetId) ||
-                (c.Target?.Type == ConnectionEndpointType.Functoid && c.Target.FunctoidInstanceId?.ToString() == targetId)
-            ).ToArray();
-
-            foreach (var connection in connectionsToRemove) {
-                Connections.Remove(connection);
-            }
-            ActiveFunctoids.Remove(contextTargetInstance);
-
-            if (selectedCanvasInstance == contextTargetInstance) {
-                selectedCanvasInstance = null;
-            }
-            contextTargetInstance = null;
-            Invalidate();
+            RemoveFunctoidAndConnections(contextTargetInstance);
         }
     }
 
     private void DeleteConnectionItem_Click(object? sender, EventArgs e) {
         if (contextTargetConnection != null) {
-            Connections.Remove(contextTargetConnection);
-            if (selectedConnection == contextTargetConnection) {
-                selectedConnection = null;
-            }
-            contextTargetConnection = null;
-            this.Invalidate();
+            RemoveConnection(contextTargetConnection);
         }
     }
 
@@ -786,9 +887,11 @@ public class SkiaMapperControl : SKControl {
 
             canvas.DrawRoundRect(rect, 4f, 4f, borderPaint);
 
-            string displayName = !string.IsNullOrEmpty(instance.CustomMethodName)
+            string displayName = instance.IsScriptCustomized && !string.IsNullOrEmpty(instance.CustomMethodName)
                 ? instance.CustomMethodName
-                : ExtractMethodNameFromTemplate(instance.CustomScriptBody, instance.Definition?.Name ?? "Functoid", 0);
+                : (!string.IsNullOrWhiteSpace(instance.Definition?.Name)
+                    ? instance.Definition.Name
+                    : instance.GetActualMethodName());
 
             canvas.DrawText(displayName, rect.MidX + (accentBarWidth / 2f), rect.MidY + 4f, SKTextAlign.Center, gFont, textPaint);
 
@@ -1235,7 +1338,8 @@ public class SkiaMapperControl : SKControl {
                         "Drag functoids from this toolbox onto the center canvas to transform, format, or combine values between Source and Destination.\r\n\r\n" +
                         "• Double-click or right-click any canvas functoid to view or edit its C# script; changes apply immediately to the current XSLT.\r\n" +
                         "• Customize the toolbox by editing BuiltInFunctoids.xml to add or modify functoid definitions.\r\n" +
-                        "• Use Save / Load to export or reopen mapping projects, and Execute to compile the XSLT and preview the output."
+                        "• Use Save / Load to export or reopen mapping projects, and Execute to compile the XSLT and preview the output.\r\n"+
+                        "• Click on field label to swap placement edge"
                         );
                     return;
 
@@ -1368,9 +1472,7 @@ public class SkiaMapperControl : SKControl {
     private void ProcessLeftClickWireSelection(MouseEventArgs e) {
         var leftHitConnection = FindConnectionAtPosition(e.X, e.Y);
         if (leftHitConnection != selectedConnection) {
-            selectedConnection = leftHitConnection;
-            if (leftHitConnection != null) selectedCanvasInstance = null;
-            Invalidate();
+            SetSelectedConnection(leftHitConnection);
         }
     }
 
@@ -1393,9 +1495,7 @@ public class SkiaMapperControl : SKControl {
         var rightHitConnection = FindConnectionAtPosition(e.X, e.Y);
         if (rightHitConnection != null) {
             contextTargetConnection = rightHitConnection;
-            selectedConnection = rightHitConnection;
-            selectedCanvasInstance = null;
-            Invalidate();
+            SetSelectedConnection(rightHitConnection);
             connectionContextMenu?.Show(this, e.Location);
         }
     }
@@ -1404,29 +1504,13 @@ public class SkiaMapperControl : SKControl {
         base.OnKeyDown(e);
         if (e.KeyCode == Keys.Delete) {
             if (selectedCanvasInstance != null) {
-                string targetId = selectedCanvasInstance.Id.ToString();
-                var connectionsToRemove = Connections.Where(c =>
-                    (c.Source?.Type == ConnectionEndpointType.Functoid && c.Source.FunctoidInstanceId?.ToString() == targetId) ||
-                    (c.Target?.Type == ConnectionEndpointType.Functoid && c.Target.FunctoidInstanceId?.ToString() == targetId)
-                ).ToArray();
-
-                foreach (var connection in connectionsToRemove) {
-                    Connections.Remove(connection);
-                }
-
-                ActiveFunctoids.Remove(selectedCanvasInstance);
-                if (contextTargetInstance == selectedCanvasInstance) contextTargetInstance = null;
-                selectedCanvasInstance = null;
-                Invalidate();
+                RemoveFunctoidAndConnections(selectedCanvasInstance);
                 e.Handled = true;
                 return;
             }
 
             if (selectedConnection != null) {
-                Connections.Remove(selectedConnection);
-                if (contextTargetConnection == selectedConnection) contextTargetConnection = null;
-                selectedConnection = null;
-                Invalidate();
+                RemoveConnection(selectedConnection);
                 e.Handled = true;
                 return;
             }
@@ -1545,8 +1629,7 @@ public class SkiaMapperControl : SKControl {
 
                 string defaultMethodName = ExtractMethodNameFromTemplate(
                     draggingPaletteFunctoid.ScriptTemplate,
-                    draggingPaletteFunctoid.Name,
-                    draggingPaletteFunctoid.Id
+                    draggingPaletteFunctoid.Name
                 );
 
                 if (draggingPaletteFunctoid.InputParametersCount <= 1 && !string.IsNullOrWhiteSpace(draggingPaletteFunctoid.ScriptTemplate)) {
@@ -1804,24 +1887,13 @@ public class SkiaMapperControl : SKControl {
         return SKPoint.Empty;
     }
 
-    private static string ExtractMethodNameFromTemplate(string template, string functoidName, int functoidId) {
-        if (string.IsNullOrWhiteSpace(template)) {
-            return $"Transform_{functoidName.Replace(" ", "")}_{functoidId}";
+    private static string ExtractMethodNameFromTemplate(string? template, string functoidName) {
+        string? extracted = FunctoidInstance.ExtractScriptMethodName(template);
+        if (!string.IsNullOrWhiteSpace(extracted)) {
+            return extracted;
         }
-        try {
-            int openParenIndex = template.IndexOf('(');
-            if (openParenIndex > 0) {
-                string leadingToParen = template.Substring(0, openParenIndex).Trim();
-                int lastSpaceIndex = leadingToParen.LastIndexOf(' ');
-                if (lastSpaceIndex >= 0) {
-                    string parsedName = leadingToParen.Substring(lastSpaceIndex + 1).Trim();
-                    if (!string.IsNullOrWhiteSpace(parsedName)) {
-                        return parsedName;
-                    }
-                }
-            }
-        } catch { }
-        return $"Transform_{functoidName.Replace(" ", "")}_{functoidId}";
+        string cleanName = functoidName?.Replace(" ", "") ?? string.Empty;
+        return string.IsNullOrWhiteSpace(cleanName) ? "Functoid" : cleanName;
     }
 
     public MappingProjectState BuildProjectState() {
@@ -1930,6 +2002,10 @@ public class SkiaMapperControl : SKControl {
                 ActiveFunctoids.Clear();
                 if (state.ActiveFunctoids != null) {
                     foreach (var f in state.ActiveFunctoids) {
+                        string? scriptMethod = FunctoidInstance.ExtractScriptMethodName(f.CustomScriptBody ?? f.Definition?.ScriptTemplate);
+                        if (!string.IsNullOrWhiteSpace(scriptMethod)) {
+                            f.CustomMethodName = scriptMethod;
+                        }
                         ActiveFunctoids.Add(f);
                     }
                 }
@@ -2033,7 +2109,7 @@ public class SkiaMapperControl : SKControl {
                 instance.Definition.InputParametersCount = parsedSlotsCount;
             }
 
-            string extractedName = ExtractMethodNameFromTemplate(updatedCode, instance.Definition?.Name ?? "Functoid", 0);
+            string extractedName = ExtractMethodNameFromTemplate(updatedCode, instance.Definition?.Name ?? "Functoid");
             if (!string.IsNullOrWhiteSpace(extractedName)) {
                 instance.CustomMethodName = extractedName;
             }

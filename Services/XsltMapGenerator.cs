@@ -121,9 +121,7 @@ namespace SkiaMapper.Services {
                     paramCount = functoid.Definition?.InputParametersCount ?? 0;
                 }
 
-                string methodName = !string.IsNullOrEmpty(functoid.CustomMethodName)
-                    ? functoid.CustomMethodName
-                    : (functoid.Definition?.Name?.Replace(" ", "") ?? "Transform");
+                string methodName = functoid.GetActualMethodName();
 
                 string script;
                 if (!string.IsNullOrWhiteSpace(functoid.CustomScriptBody)) {
@@ -691,9 +689,7 @@ namespace SkiaMapper.Services {
                 }
 
                 string joinedArgs = string.Join(", ", argumentExpressions);
-                string methodName = !string.IsNullOrEmpty(targetFunctoid.CustomMethodName)
-                    ? targetFunctoid.CustomMethodName
-                    : (targetFunctoid.Definition?.Name?.Replace(" ", "") ?? "Transform");
+                string methodName = targetFunctoid.GetActualMethodName();
 
                 return $"user:{methodName}({joinedArgs})";
             }

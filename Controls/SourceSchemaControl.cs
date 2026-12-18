@@ -96,6 +96,7 @@ namespace SkiaMapper.Controls {
         public float PdfPanY => _pdfPanY;
 
         private readonly HashSet<string> _connectedNodePaths = new(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> _wireHighlightedNodePaths = new(StringComparer.OrdinalIgnoreCase);
         private string? _draggingNodePath;
         private Guid? _selectedRegionId;
         private Guid? _contextRegionId;
@@ -349,6 +350,27 @@ namespace SkiaMapper.Controls {
                 _draggingNodePath = nodePath;
                 Invalidate();
             }
+        }
+
+        public void SetHighlightedWireSourcePaths(IEnumerable<string>? nodePaths) {
+            _wireHighlightedNodePaths.Clear();
+            if (nodePaths != null) {
+                foreach (string path in nodePaths) {
+                    if (!string.IsNullOrWhiteSpace(path)) {
+                        _wireHighlightedNodePaths.Add(path);
+                    }
+                }
+            }
+
+            if (_wireHighlightedNodePaths.Count > 0 && (IsPdfOnlyMode || HasActivePdfPreview)) {
+                var matchedRegion = _markedRegions.FirstOrDefault(r => _wireHighlightedNodePaths.Contains(r.ToNodePath()));
+                if (matchedRegion != null && matchedRegion.PageNumber >= 1 && matchedRegion.PageNumber - 1 != _pdfPreviewPageIndex) {
+                    DisplayPdfPreview(_sourcePath, matchedRegion.PageNumber - 1);
+                    return;
+                }
+            }
+
+            Invalidate();
         }
 
         public string BuildPdfSourceXml() {
@@ -826,16 +848,19 @@ namespace SkiaMapper.Controls {
                 string nodePath = region.ToNodePath();
                 bool isConnected = _connectedNodePaths.Contains(nodePath);
                 bool isDragging = string.Equals(_draggingNodePath, nodePath, StringComparison.OrdinalIgnoreCase);
+                bool isWireHighlighted = _wireHighlightedNodePaths.Contains(nodePath);
                 bool isSelected = _selectedRegionId == region.Id;
                 bool isLoop = region.IsLoop || _markedRegions.Any(r => r.ParentRegionId == region.Id);
 
-                SKColor fillColor = isLoop
-                    ? new SKColor(142, 68, 173, 28)
-                    : isConnected
-                        ? new SKColor(46, 204, 113, 45)
-                        : new SKColor(52, 152, 219, 45);
-                SKColor strokeColor = isDragging
-                    ? SKColors.Orange
+                SKColor fillColor = isWireHighlighted
+                    ? new SKColor(255, 140, 0, 65)
+                    : isLoop
+                        ? new SKColor(142, 68, 173, 28)
+                        : isConnected
+                            ? new SKColor(46, 204, 113, 45)
+                            : new SKColor(52, 152, 219, 45);
+                SKColor strokeColor = (isDragging || isWireHighlighted)
+                    ? new SKColor(255, 140, 0)
                     : isSelected
                         ? new SKColor(230, 126, 34)
                         : isLoop
@@ -844,11 +869,21 @@ namespace SkiaMapper.Controls {
                                 ? new SKColor(39, 174, 96)
                                 : new SKColor(41, 128, 185);
 
+                if (isWireHighlighted) {
+                    using var glowPaint = new SKPaint {
+                        Color = new SKColor(255, 165, 0, 95),
+                        Style = SKPaintStyle.Stroke,
+                        StrokeWidth = 6f,
+                        IsAntialias = true
+                    };
+                    canvas.DrawRect(rect, glowPaint);
+                }
+
                 using var fillPaint = new SKPaint { Color = fillColor, Style = SKPaintStyle.Fill, IsAntialias = true };
                 using var borderPaint = new SKPaint {
                     Color = strokeColor,
                     Style = SKPaintStyle.Stroke,
-                    StrokeWidth = (isSelected || isDragging) ? 2f : 1.5f,
+                    StrokeWidth = isWireHighlighted ? 2.8f : (isSelected || isDragging) ? 2f : 1.5f,
                     PathEffect = isLoop ? SKPathEffect.CreateDash(new[] { 6f, 3f }, 0) : null,
                     IsAntialias = true
                 };
@@ -868,10 +903,19 @@ namespace SkiaMapper.Controls {
                 // Connector stub from port to right panel boundary so wire continues seamlessly into SkiaMapperControl
                 float portX = rect.Right;
                 float portY = rect.MidY;
-                if (isConnected || isDragging) {
+                if (isConnected || isDragging || isWireHighlighted) {
+                    if (isWireHighlighted) {
+                        using var stubGlowPaint = new SKPaint {
+                            Color = new SKColor(255, 165, 0, 95),
+                            StrokeWidth = 7f,
+                            Style = SKPaintStyle.Stroke,
+                            IsAntialias = true
+                        };
+                        canvas.DrawLine(portX, portY, controlWidth, portY, stubGlowPaint);
+                    }
                     using var stubPaint = new SKPaint {
-                        Color = isDragging ? SKColors.Orange : new SKColor(46, 204, 113),
-                        StrokeWidth = 2f,
+                        Color = (isDragging || isWireHighlighted) ? new SKColor(255, 140, 0) : new SKColor(46, 204, 113),
+                        StrokeWidth = isWireHighlighted ? 3.5f : 2f,
                         Style = SKPaintStyle.Stroke,
                         IsAntialias = true
                     };
@@ -879,10 +923,14 @@ namespace SkiaMapper.Controls {
                 }
 
                 // Right-edge circular output port handle
-                using var portFill = new SKPaint { Color = SKColors.White, Style = SKPaintStyle.Fill, IsAntialias = true };
+                using var portFill = new SKPaint {
+                    Color = isWireHighlighted ? new SKColor(255, 140, 0) : SKColors.White,
+                    Style = SKPaintStyle.Fill,
+                    IsAntialias = true
+                };
                 using var portStroke = new SKPaint { Color = strokeColor, Style = SKPaintStyle.Stroke, StrokeWidth = 1.8f, IsAntialias = true };
-                canvas.DrawCircle(portX, portY, 4.5f, portFill);
-                canvas.DrawCircle(portX, portY, 4.5f, portStroke);
+                canvas.DrawCircle(portX, portY, isWireHighlighted ? 5f : 4.5f, portFill);
+                canvas.DrawCircle(portX, portY, isWireHighlighted ? 5f : 4.5f, portStroke);
             }
 
             // Live rectangular marquee while user is dragging to mark a new input area

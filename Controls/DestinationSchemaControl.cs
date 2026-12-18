@@ -18,6 +18,7 @@ public class DestinationSchemaControl : SKControl {
     #region Events & Callbacks
     public event EventHandler<string>? DestinationPathChanged;
     public event EventHandler? DestinationSchemaReloaded;
+    public event EventHandler? DestinationSchemaEdited;
     public event EventHandler<string>? NodeClicked;
     public event EventHandler<string>? SetConstantRequested;
     public event EventHandler<string>? ClearMappingRequested;
@@ -175,6 +176,17 @@ public class DestinationSchemaControl : SKControl {
     public void ClearAllConstants() {
         if (_nodeConstants.Count > 0) {
             _nodeConstants.Clear();
+            Invalidate();
+        }
+    }
+
+    public void PruneConstantsNotIn(IReadOnlySet<string> validNodePaths) {
+        if (_nodeConstants.Count == 0) return;
+        var staleKeys = _nodeConstants.Keys.Where(k => !validNodePaths.Contains(k)).ToList();
+        if (staleKeys.Count > 0) {
+            foreach (var key in staleKeys) {
+                _nodeConstants.Remove(key);
+            }
             Invalidate();
         }
     }
@@ -731,9 +743,13 @@ public class DestinationSchemaControl : SKControl {
                 }
 
                 if (!string.Equals(editor.ScriptContent, xmlContent, StringComparison.Ordinal)) {
-                    _destinationRoot = MainForm.LoadSchemaFromFile(savePath);
-                    RebuildNodeYCache();
-                    DestinationSchemaReloaded?.Invoke(this, EventArgs.Empty);
+                    try {
+                        _destinationRoot = MainForm.LoadSchemaFromFile(savePath);
+                        RebuildNodeYCache();
+                        DestinationSchemaEdited?.Invoke(this, EventArgs.Empty);
+                    } catch (Exception ex) {
+                        MessageBox.Show($"Failed to reload edited schema:\n{ex.Message}", "Schema Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }
                 }
                 Invalidate();
             }

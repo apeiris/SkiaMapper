@@ -55,6 +55,7 @@ namespace SkiaMapper.Roslyn {
 
         private string BuildRoslynExecutionWrapper(FunctoidInstance functoid, List<string> arguments) {
             string formattedArgs = string.Join(", ", arguments.Select(a => $"\"{a.Replace("\"", "\\\"")}\""));
+            string methodName = functoid.GetActualMethodName();
 
             if (functoid.Definition != null && functoid.Definition.IsVariable) {
                 return $@"
@@ -65,7 +66,7 @@ namespace SkiaMapper.Roslyn {
                   
                     {functoid.CustomScriptBody}
                     
-                    return {functoid.CustomMethodName}(new string[] {{ {formattedArgs} }});
+                    return {methodName}(new string[] {{ {formattedArgs} }});
                 ";
             } else {
                 return $@"
@@ -73,7 +74,7 @@ namespace SkiaMapper.Roslyn {
 
                     {functoid.CustomScriptBody}
                     
-                    return {functoid.CustomMethodName}({formattedArgs});
+                    return {methodName}({formattedArgs});
                 ";
             }
         }

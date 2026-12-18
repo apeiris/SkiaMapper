@@ -60,33 +60,42 @@ public class FunctoidInstance {
                                      !string.IsNullOrEmpty(CustomScriptBody) &&
                                      CustomScriptBody.Trim() != Definition.ScriptTemplate?.Trim();
 
+    /// <summary>
+    /// Extracts the first C# method identifier from the given script body without synthesizing arbitrary names.
+    /// </summary>
+    public static string? ExtractScriptMethodName(string? scriptBody) {
+        if (string.IsNullOrWhiteSpace(scriptBody)) return null;
+        try {
+            var tree = CSharpSyntaxTree.ParseText($"class __FunctoidHost {{\n{scriptBody}\n}}");
+            var methodDecl = tree.GetRoot().DescendantNodes().OfType<MethodDeclarationSyntax>().FirstOrDefault();
+            if (methodDecl != null && !string.IsNullOrWhiteSpace(methodDecl.Identifier.ValueText)) {
+                return methodDecl.Identifier.ValueText;
+            }
+        } catch {
+            // Fallback gracefully if parsing fails
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Returns the actual C# method name from the functoid's script body (or template),
+    /// falling back to CustomMethodName or Definition.Name.
+    /// </summary>
+    public string GetActualMethodName() {
+        return ExtractScriptMethodName(CustomScriptBody)
+            ?? ExtractScriptMethodName(Definition?.ScriptTemplate)
+            ?? (!string.IsNullOrWhiteSpace(CustomMethodName)
+                ? CustomMethodName
+                : (Definition?.Name?.Replace(" ", "") ?? "Functoid"));
+    }
+
     [XmlIgnore]
     public string XslVariableName {
         get {
-            string baseName = null;
-
-            // 1. Try extracting the method name directly from the custom script body via Roslyn
-            if (!string.IsNullOrEmpty(CustomScriptBody)) {
-                try {
-                    var tree = CSharpSyntaxTree.ParseText(CustomScriptBody);
-                    var methodDecl = tree.GetRoot().DescendantNodes().OfType<MethodDeclarationSyntax>().FirstOrDefault();
-                    if (methodDecl != null) {
-                        baseName = methodDecl.Identifier.Text;
-                    }
-                } catch {
-                    // Fallback gracefully if parsing fails
-                }
-            }
-
-            // 2. Fall back to CustomMethodName if explicitly set
-            if (string.IsNullOrEmpty(baseName) && !string.IsNullOrEmpty(CustomMethodName)) {
-                baseName = CustomMethodName;
-            }
-
-            // 3. Fall back to Definition Name or default "Transform"
-            if (string.IsNullOrEmpty(baseName)) {
-                baseName = Definition?.Name?.Replace(" ", "") ?? "Transform";
-            }
+            string baseName = ExtractScriptMethodName(CustomScriptBody)
+                ?? (!string.IsNullOrEmpty(CustomMethodName) ? CustomMethodName : null)
+                ?? Definition?.Name?.Replace(" ", "")
+                ?? "Transform";
 
             // Ensure the name is a valid identifier (starts with a letter, alphanumeric only)
             string sanitized = new string(baseName.Where(char.IsLetterOrDigit).ToArray());

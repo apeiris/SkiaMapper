@@ -109,6 +109,26 @@
       ]]>
 		</ScriptTemplate>
 	</Functoid>
+	<Functoid name="constant" catId="1" Id="136" >
+		<MethodNameFormat>"{0}"</MethodNameFormat>
+		<ScriptTemplate>
+			<![CDATA[public int constant(int n){
+                return n;}
+      ]]>
+		</ScriptTemplate>
+	</Functoid>
+
+	<Functoid name="ElementNofArray" catId="1" Id="135" >
+		<!--<MethodNameFormat>"{0}"</MethodNameFormat>-->
+		<ScriptTemplate>
+			<![CDATA[
+    public string? ElementNofArray(string?[] input,int n=0)
+    {
+	return input[n];
+    }
+      ]]>
+		</ScriptTemplate>
+	</Functoid>
 
 
 	<Functoid name="Add" catId="2" Id="200" >
@@ -124,7 +144,6 @@
       ]]>
 		</ScriptTemplate>
 	</Functoid>
-
 	<Functoid name="Multiply" catId="2" Id="210">
 		<MethodNameFormat>({0},{1})</MethodNameFormat>
 		<JoinOperator> * </JoinOperator>
@@ -139,6 +158,7 @@
       ]]>
 		</ScriptTemplate>
 	</Functoid>
+
 	<Functoid name="CheckEqual" catId="3" Id="300">
 		<MethodNameFormat>({0},{1})</MethodNameFormat>
 		<ScriptTemplate>
@@ -164,7 +184,6 @@
       ]]>
 		</ScriptTemplate>
 	</Functoid>
-
 	<Functoid name="HasValue" catId="3" Id="303">
 		<MethodNameFormat>HasValue({0})</MethodNameFormat>
 		<ScriptTemplate>
@@ -175,9 +194,6 @@
       ]]>
 		</ScriptTemplate>
 	</Functoid>
-
-
-
 	<Functoid name="IfElse" catId="3" Id="302">
 		<MethodNameFormat>IfElse({0}, {1}, {2})</MethodNameFormat>
 		<ScriptTemplate>
@@ -188,8 +204,8 @@
       ]]>
 		</ScriptTemplate>
 	</Functoid>
-
-	<Functoid name="Add Days" catId="4" Id="300" >
+    <!-- Date Time -->
+	<Functoid name="Add Days" catId="4" Id="400" >
 		<MethodNameFormat>DateTime.Parse({0}).AddDays({1}).ToString("yyyy-MM-dd")</MethodNameFormat>
 		<ScriptTemplate>
 			<![CDATA[
@@ -205,8 +221,7 @@
       ]]>
 		</ScriptTemplate>
 	</Functoid>
-
-	<Functoid name="Current Date" catId="4" Id="310" >
+	<Functoid name="Current Date" catId="4" Id="410" >
 		<MethodNameFormat>DateTime.Now.ToString("yyyy-MM-dd")</MethodNameFormat>
 		<ScriptTemplate>
 			<![CDATA[
@@ -216,7 +231,85 @@
       ]]>
 		</ScriptTemplate>
 	</Functoid>
-	<Functoid name="ToEdiD8" catId="4" Id="315" >
+	<Functoid name="CurrentTime" catId="4" Id="417" >
+		<MethodNameFormat>DateTime.Now.ToString("HHMMss")</MethodNameFormat>
+		<ScriptTemplate>
+			<![CDATA[
+      public string CurrentTime() {
+          return DateTime.Now.ToString("HHMMss");
+      }
+      ]]>
+		</ScriptTemplate>
+	</Functoid>
+	<Functoid name="UB04B6FormatedPeriod" catId="4" Id="419" >
+		<MethodNameFormat>"UB04B6Periods(string d1, string d2)</MethodNameFormat>
+		<ScriptTemplate>
+			<![CDATA[
+			// Helper: converts MMDDYY ("091196") or MMDDCCYY ("09111996") -> CCYYMMDD ("19960911")
+			
+			// Map to DTP03 ("19960911" or "19960911-19960915")
+public static string UB04B6Period(string fromDate, string throughDate)
+{
+    string from = NormalizeUb04Date(fromDate);
+    string through = NormalizeUb04Date(throughDate);
+
+    if (string.IsNullOrEmpty(from))
+        return string.Empty;
+
+    return (string.IsNullOrEmpty(through) || from == through)
+        ? from
+        : $"{from}-{through}";
+}
+public static string NormalizeUb04Date(string rawDate)
+{
+    if (string.IsNullOrWhiteSpace(rawDate))
+        return string.Empty;
+
+    string digits = new string(Array.FindAll(rawDate.Trim().ToCharArray(), char.IsDigit));
+
+    if (digits.Length == 8)
+    {
+        // Already CCYYMMDD?
+        if ((digits.StartsWith("19") || digits.StartsWith("20")) &&
+            int.TryParse(digits.Substring(4, 2), out int m) && m is >= 1 and <= 12)
+            return digits;
+
+        // MMDDCCYY -> CCYYMMDD
+        return digits.Substring(4, 4) + digits.Substring(0, 2) + digits.Substring(2, 2);
+    }
+
+    if (digits.Length == 6)
+    {
+        // MMDDYY -> CCYYMMDD (2-digit year pivot: >= 50 -> 19xx, < 50 -> 20xx)
+        int yy = int.Parse(digits.Substring(4, 2));
+        string century = yy >= 50 ? "19" : "20";
+        return century + digits.Substring(4, 2) + digits.Substring(0, 2) + digits.Substring(2, 2);
+    }
+
+    return string.Empty;
+}
+
+// Map to DTP02 ("D8" if single day, "RD8" if date range)
+public static string GetStatementDateQualifier(string fromDate, string throughDate)
+{
+    string from = NormalizeUb04Date(fromDate);
+    string through = NormalizeUb04Date(throughDate);
+
+    if (string.IsNullOrEmpty(from))
+        return string.Empty;
+
+    return (string.IsNullOrEmpty(through) || from == through) ? "D8" : "RD8";
+}
+
+
+    
+      ]]>
+		</ScriptTemplate>
+	</Functoid>
+
+
+
+	<Functoid name="ToEdiD8" catId="4" Id="415" >
 		<MethodNameFormat>FormatToEdiD8({0})</MethodNameFormat>
 		<ScriptTemplate>
 			<![CDATA[
@@ -258,9 +351,7 @@
       ]]>
 		</ScriptTemplate>
 	</Functoid>
-	
-
-	<Functoid name="To Age" catId="4" Id="320" >
+	<Functoid name="To Age" catId="4" Id="420" >
 		<MethodNameFormat>DateTime.Now.ToString("yyyy-MM-dd")</MethodNameFormat>
 		<ScriptTemplate>
 			<![CDATA[
@@ -312,7 +403,6 @@
       ]]>
 		</ScriptTemplate>
 	</Functoid>
-
 	<Functoid name="Select Xml" catId="7" Id="710" >
 		<MethodNameFormat>SelectXml({0}, {1}, {2}, {3})</MethodNameFormat>
 		<ScriptTemplate>
@@ -347,7 +437,6 @@
       ]]>
 		</ScriptTemplate>
 	</Functoid>
-
 	<Functoid name="GetPartner" catId="7" Id="720">
 		<MethodNameFormat>GetPartner({0}) </MethodNameFormat>
 		<ScriptTemplate>
