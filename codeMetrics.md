@@ -131,5 +131,15 @@ Tracks codebase size across iterations.
       <td align="right">66</td>
       <td align="right">54,901.5 KB (~53.6 MB)</td>
     </tr>
+    <tr>
+      <td align="left">2026-12-17</td>
+      <td align="left"><code>a4b8cd7</code></td>
+      <td align="left">feat: preserve mappings on destination edit, highlight PDF wire sources, and keep functoid method names</td>
+      <td align="right">28</td>
+      <td align="right">7,769</td>
+      <td align="right">9,987</td>
+      <td align="right">46</td>
+      <td align="right">506.4 KB (~0.5 MB)</td>
+    </tr>
   </tbody>
 </table>
