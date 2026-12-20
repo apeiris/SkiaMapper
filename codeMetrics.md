@@ -141,5 +141,15 @@ Tracks codebase size across iterations.
       <td align="right">46</td>
       <td align="right">506.4 KB (~0.5 MB)</td>
     </tr>
+    <tr>
+      <td align="left">2026-12-20</td>
+      <td align="left"><code>765a04d</code></td>
+      <td align="left">fix: restore SkiaSharp 4.159.0 and Microsoft.Data.SqlClient 8.0.0</td>
+      <td align="right">31</td>
+      <td align="right">8,657</td>
+      <td align="right">10,952</td>
+      <td align="right">50</td>
+      <td align="right">554.6 KB (~0.5 MB)</td>
+    </tr>
   </tbody>
 </table>
