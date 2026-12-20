@@ -222,7 +222,7 @@
 		</ScriptTemplate>
 	</Functoid>
 	<Functoid name="Current Date" catId="4" Id="410" >
-		<MethodNameFormat>DateTime.Now.ToString("yyyy-MM-dd")</MethodNameFormat>
+		<MethodNameFormat>DateTime.Now.ToString("yyyyMMdd")</MethodNameFormat>
 		<ScriptTemplate>
 			<![CDATA[
       public string CurrentDate() {
@@ -236,7 +236,7 @@
 		<ScriptTemplate>
 			<![CDATA[
       public string CurrentTime() {
-          return DateTime.Now.ToString("HHMMss");
+          return DateTime.Now.ToString("HHmmss");
       }
       ]]>
 		</ScriptTemplate>

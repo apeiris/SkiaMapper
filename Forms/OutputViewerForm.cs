@@ -1,8 +1,10 @@
 ﻿using System;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Windows.Forms;
+using System.Xml.Linq;
 
 namespace SkiaMapper.Forms {
     public class OutputViewerForm : Form {
@@ -10,9 +12,11 @@ namespace SkiaMapper.Forms {
         private readonly TextBox rawTextBox;
 
         public string RawText => rawTextBox.Text;
+        public int ElementCount { get; }
 
         public OutputViewerForm(string filePath, string title) {
-            Text = string.IsNullOrWhiteSpace(title) ? "Schema Viewer" : title;
+            string baseTitle = string.IsNullOrWhiteSpace(title) ? "Schema Viewer" : title;
+            Text = baseTitle;
             Width = 800;
             Height = 600;
             StartPosition = FormStartPosition.CenterParent;
@@ -44,10 +48,27 @@ namespace SkiaMapper.Forms {
             Controls.Add(tabControl);
 
             if (File.Exists(filePath)) {
-                rawTextBox.Text = File.ReadAllText(filePath, Encoding.UTF8);
+                string content = File.ReadAllText(filePath, Encoding.UTF8);
+                rawTextBox.Text = content;
                 rawTextBox.SelectionStart = 0;
                 rawTextBox.SelectionLength = 0;
+
+                ElementCount = CountXmlElements(content);
+                if (ElementCount > 0) {
+                    Text = $"{baseTitle} ({ElementCount:N0} elements)";
+                }
+
                 webBrowser.Navigate(Path.GetFullPath(filePath));
+            }
+        }
+
+        public static int CountXmlElements(string xmlContent) {
+            if (string.IsNullOrWhiteSpace(xmlContent)) return 0;
+            try {
+                var doc = XDocument.Parse(xmlContent);
+                return doc.Descendants().Count();
+            } catch {
+                return 0;
             }
         }
     }

@@ -550,11 +550,14 @@ namespace SkiaMapper.Services {
                 if (doc.Root == null) return orderMap;
 
                 int seq = 0;
-                void Walk(XElement elem, string parentPath) {
+                void Walk(XElement elem, string parentPath, int occurrenceIndex, bool isRepeatedSibling) {
                     string segName = elem.Name.LocalName;
                     string? loopId = elem.Attribute("LoopId")?.Value?.Trim();
                     if (!string.IsNullOrEmpty(loopId)) {
                         segName = $"Loop [{loopId}]";
+                    }
+                    if (isRepeatedSibling) {
+                        segName = $"{segName}[{occurrenceIndex}]";
                     }
 
                     string fullPath = string.IsNullOrEmpty(parentPath) ? segName : $"{parentPath}/{segName}";
@@ -565,12 +568,25 @@ namespace SkiaMapper.Services {
                         orderMap.TryAdd(attrPath, seq++);
                     }
 
-                    foreach (var child in elem.Elements()) {
-                        Walk(child, fullPath);
+                    var children = elem.Elements().ToList();
+                    var sigCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+                    foreach (var child in children) {
+                        string? cLoopId = child.Attribute("LoopId")?.Value?.Trim();
+                        string sig = string.IsNullOrEmpty(cLoopId) ? child.Name.LocalName : $"{child.Name.LocalName}_{cLoopId}";
+                        sigCounts[sig] = sigCounts.TryGetValue(sig, out int c) ? c + 1 : 1;
+                    }
+
+                    var sigSeen = new Dictionary<string, int>(StringComparer.Ordinal);
+                    foreach (var child in children) {
+                        string? cLoopId = child.Attribute("LoopId")?.Value?.Trim();
+                        string sig = string.IsNullOrEmpty(cLoopId) ? child.Name.LocalName : $"{child.Name.LocalName}_{cLoopId}";
+                        int occ = sigSeen.TryGetValue(sig, out int s) ? s + 1 : 1;
+                        sigSeen[sig] = occ;
+                        Walk(child, fullPath, occ, sigCounts[sig] > 1);
                     }
                 }
 
-                Walk(doc.Root, string.Empty);
+                Walk(doc.Root, string.Empty, 1, false);
             } catch {
                 // Non-XML or unreadable destination schema falls back to numbered/insertion order.
             }
@@ -581,6 +597,17 @@ namespace SkiaMapper.Services {
         private static void ParseLiteralElementName(string rawName, out string elementName, out string? loopIdAttr) {
             loopIdAttr = null;
             string trimmed = (rawName ?? string.Empty).Trim();
+
+            // Strip trailing 1-based occurrence index suffix like DTP[1] or Loop [2300][2]
+            if (trimmed.EndsWith("]", StringComparison.Ordinal)) {
+                int lastOpen = trimmed.LastIndexOf('[');
+                if (lastOpen > 0) {
+                    string suffix = trimmed.Substring(lastOpen + 1, trimmed.Length - lastOpen - 2).Trim();
+                    if (int.TryParse(suffix, out _)) {
+                        trimmed = trimmed.Substring(0, lastOpen).Trim();
+                    }
+                }
+            }
 
             int openBracket = trimmed.IndexOf('[');
             int closeBracket = openBracket >= 0 ? trimmed.IndexOf(']', openBracket + 1) : -1;
@@ -647,6 +674,13 @@ namespace SkiaMapper.Services {
 
                 var argumentExpressions = new List<string>();
                 int totalExpectedSlots = targetFunctoid.Definition?.InputParametersCount ?? 0;
+                if (!string.IsNullOrWhiteSpace(targetFunctoid.CustomScriptBody) &&
+                    !(targetFunctoid.Definition?.IsVariable ?? false)) {
+                    var scriptConstraints = FunctoidAnalyzer.AnalyzeTemplate(targetFunctoid.CustomScriptBody);
+                    if (!scriptConstraints.IsVariable) {
+                        totalExpectedSlots = scriptConstraints.InitialSlots;
+                    }
+                }
 
                 if (totalExpectedSlots == 0 && inputConnections.Count > 0) {
                     totalExpectedSlots = inputConnections.Max(c => c.Target.InputIndex) + 1;

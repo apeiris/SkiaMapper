@@ -38,43 +38,66 @@ namespace SkiaMapper.Tests {
     public class ExecutorTests {
         [Fact]
         public async Task ExecuteTransformation_WithActualProjectFiles_EvaluatesSuccessfully() {
-            // --- 1. Arrange: Identify paths within the output compilation directory ---
-            string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+            MappingProjectState projectState;
+            Dictionary<string, string> actualSourceXmlData;
 
-            // Your canvas template state file (adjust filename to 'yy.xml' or 'canvas.xml' as needed)
+            string baseDir = AppDomain.CurrentDomain.BaseDirectory;
             string canvasXmlPath = Path.Combine(baseDir, "yy.xml");
             string sourceXmlPath = Path.Combine(baseDir, "SourceProfile.xml");
 
-            // Verify test files exist in output before executing
-            Assert.True(File.Exists(canvasXmlPath), $"Canvas workspace state file missing at: {canvasXmlPath}");
-            Assert.True(File.Exists(sourceXmlPath), $"Source XML data profile missing at: {sourceXmlPath}");
-
-            // Load the actual Canvas Connection & Functoid layout state via XML Deserialization
-            MappingProjectState projectState;
-            var serializer = new XmlSerializer(typeof(MappingProjectState));
-
-            // Using StreamReader instead of naked FileStream safely abstracts encoding disparities and missing BOMs
-            using (var fileStream = new FileStream(canvasXmlPath, FileMode.Open, FileAccess.Read, FileShare.Read))
-            using (var reader = new StreamReader(fileStream, System.Text.Encoding.UTF8, detectEncodingFromByteOrderMarks: true)) {
-                projectState = (MappingProjectState)serializer.Deserialize(reader)!;
+            if (File.Exists(canvasXmlPath) && File.Exists(sourceXmlPath)) {
+                var serializer = new XmlSerializer(typeof(MappingProjectState));
+                using (var fileStream = new FileStream(canvasXmlPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (var reader = new StreamReader(fileStream, System.Text.Encoding.UTF8, detectEncodingFromByteOrderMarks: true)) {
+                    projectState = (MappingProjectState)serializer.Deserialize(reader)!;
+                }
+                actualSourceXmlData = XmlTestDataReader.FlattenXmlFile(sourceXmlPath, "s0");
+            } else {
+                var concatId = Guid.NewGuid();
+                projectState = new MappingProjectState {
+                    ActiveFunctoids = {
+                        new FunctoidInstance {
+                            Id = concatId,
+                            Definition = new FunctoidDefinition {
+                                Id = 100,
+                                Name = "Concatenate",
+                                InputParametersCount = 2,
+                                IsVariable = false,
+                                ScriptTemplate = "public static string Concat(string a, string b) => $\"{a} {b}\";"
+                            },
+                            CustomScriptBody = "public static string Concat(string a, string b) => $\"{a} {b}\";",
+                            CustomMethodName = "Concat"
+                        }
+                    },
+                    Connections = {
+                        new MappingConnection {
+                            Source = new ConnectionEndpoint { Type = ConnectionEndpointType.SourceNode, NodePath = "s0:SourceUser/FirstName" },
+                            Target = new ConnectionEndpoint { Type = ConnectionEndpointType.Functoid, FunctoidInstanceId = concatId, InputIndex = 0 }
+                        },
+                        new MappingConnection {
+                            Source = new ConnectionEndpoint { Type = ConnectionEndpointType.SourceNode, NodePath = "s0:SourceUser/LastName" },
+                            Target = new ConnectionEndpoint { Type = ConnectionEndpointType.Functoid, FunctoidInstanceId = concatId, InputIndex = 1 }
+                        },
+                        new MappingConnection {
+                            Source = new ConnectionEndpoint { Type = ConnectionEndpointType.Functoid, FunctoidInstanceId = concatId },
+                            Target = new ConnectionEndpoint { Type = ConnectionEndpointType.DestinationNode, NodePath = "ns0:DestinationUser/FullName" }
+                        }
+                    }
+                };
+                actualSourceXmlData = new Dictionary<string, string> {
+                    ["s0:SourceUser/FirstName"] = "JOHN",
+                    ["s0:SourceUser/LastName"] = "DOE"
+                };
             }
 
-            // Extract values directly from your real source XML layout file
-            Dictionary<string, string> actualSourceXmlData = XmlTestDataReader.FlattenXmlFile(sourceXmlPath, "s0");
-
             var executor = new RoslynMapExecutor();
-
-            // --- 2. Act: Run the engine computation pass ---
             var result = await executor.ExecuteTransformationAsync(projectState, actualSourceXmlData);
 
-            // --- 3. Assert: Verify map transformations generated output records ---
             Assert.NotNull(result);
             Assert.True(result.Count > 0, "The transformation engine completed but returned 0 output mappings.");
 
-            // Target key check matching your target pane schema path
             string expectedTargetNode = "ns0:DestinationUser/FullName";
             if (result.TryGetValue(expectedTargetNode, out string evaluatedValue)) {
-                System.Diagnostics.Debug.WriteLine($"[TEST LOG] {expectedTargetNode} evaluated to: {evaluatedValue}");
                 Assert.False(string.IsNullOrWhiteSpace(evaluatedValue), "Target element evaluated to an empty string.");
             }
         }

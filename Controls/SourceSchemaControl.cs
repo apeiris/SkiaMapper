@@ -136,6 +136,7 @@ namespace SkiaMapper.Controls {
         private SKRect sourceFileEditRect;
         private SKRect sourceFindRect;
         private SKRect sourceHelpRect;
+        private SKRect sourceCollapseRect;
         private readonly HashSet<string> _searchMatches = new(StringComparer.Ordinal);
         private List<string> _orderedSearchMatches = new();
         private string? _activeSearchMatchPath;
@@ -674,8 +675,12 @@ namespace SkiaMapper.Controls {
             sourceFileEllipsisRect = new SKRect(w - btnWidth - 6f, (HeaderHeight - btnHeight) / 2f, w - 6f, (HeaderHeight + btnHeight) / 2f);
             sourceFileViewRect = new SKRect(sourceFileEllipsisRect.Left - btnWidth - 4f, sourceFileEllipsisRect.Top, sourceFileEllipsisRect.Left - 4f, sourceFileEllipsisRect.Bottom);
             sourceFileEditRect = new SKRect(sourceFileViewRect.Left - btnWidth - 4f, sourceFileViewRect.Top, sourceFileViewRect.Left - 4f, sourceFileViewRect.Bottom);
+            bool showCollapseTree = _sourceRoot != null && !IsPdfOnlyMode;
             sourceFindRect = new SKRect(sourceFileEditRect.Left - btnWidth - 4f, sourceFileEditRect.Top, sourceFileEditRect.Left - 4f, sourceFileEditRect.Bottom);
             sourceHelpRect = new SKRect(sourceFindRect.Left - btnWidth - 4f, sourceFindRect.Top, sourceFindRect.Left - 4f, sourceFindRect.Bottom);
+            sourceCollapseRect = showCollapseTree
+                ? new SKRect(sourceHelpRect.Left - btnWidth - 4f, sourceHelpRect.Top, sourceHelpRect.Left - 4f, sourceHelpRect.Bottom)
+                : SKRect.Empty;
 
             using (var btnBg = new SKPaint { Color = new SKColor(210, 220, 235), Style = SKPaintStyle.Fill, IsAntialias = true })
             using (var btnBorder = new SKPaint { Color = new SKColor(160, 175, 195), Style = SKPaintStyle.Stroke, StrokeWidth = 1f, IsAntialias = true })
@@ -720,10 +725,18 @@ namespace SkiaMapper.Controls {
 
                 // Help button (?)
                 HelpNotePopup.DrawHelpButton(canvas, sourceHelpRect, btnBg, btnBorder, _headerButtonFont, btnTextPaint);
+
+                // Collapse/Expand Tree button (shown when XML/schema tree is loaded)
+                if (showCollapseTree) {
+                    canvas.DrawRoundRect(sourceCollapseRect, 3f, 3f, btnBg);
+                    canvas.DrawRoundRect(sourceCollapseRect, 3f, 3f, btnBorder);
+                    SkiaMapperControl.DrawCollapseTreeIcon(canvas, sourceCollapseRect, iconStroke, SkiaMapperControl.IsTreeCollapsed(_sourceRoot));
+                }
             }
 
             // Header Label Text
-            SKRect labelClipRect = new SKRect(0, 0, sourceHelpRect.Left - 4f, HeaderHeight);
+            float labelRightEdge = showCollapseTree ? sourceCollapseRect.Left - 4f : sourceHelpRect.Left - 4f;
+            SKRect labelClipRect = new SKRect(0, 0, labelRightEdge, HeaderHeight);
             string sourceLabelText = !string.IsNullOrWhiteSpace(_sourcePath) ? $"Source: {Path.GetFileName(_sourcePath)}" : "Source Document";
 
             canvas.Save();
@@ -1162,6 +1175,14 @@ namespace SkiaMapper.Controls {
                         "Load a source specimen document (XML, XSD, EDI/X12, or PDF) to map data from.\r\n\r\n" +
                         "• XML/XSD/EDI: Drag from any element or attribute onto a functoid or destination node.\r\n" +
                         "• PDF: Click and drag to mark fields, tables, or repeating loops, then drag from a region's right-edge port.");
+                    return;
+                }
+                if (!sourceCollapseRect.IsEmpty && sourceCollapseRect.Contains(e.X, e.Y)) {
+                    SkiaMapperControl.ToggleTreeCollapse(_sourceRoot);
+                    sourceVirtualScrollY = 0f;
+                    maxSourceContentHeight = SkiaMapperControl.PopulateNodeYCache(_sourceRoot, _sourceNodeYCache);
+                    Invalidate();
+                    this.Parent?.Invalidate();
                     return;
                 }
                 return;

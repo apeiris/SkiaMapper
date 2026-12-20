@@ -470,26 +470,32 @@ namespace SkiaMapper {
                 });
             }
 
-            // 2. Merge unique child signatures so repeated siblings (e.g. multiple <HI> segments)
-            // contribute the full union of their child elements (HI0103, HI0104, HI0105, HI02, etc.).
-            var childBySignature = new Dictionary<string, SchemaNode>();
+            // 2. Preserve repeated sibling occurrences with 1-based [index] suffixes (e.g. DTP[1], DTP[2])
+            // while keeping singletons unindexed.
+            var childElements = element.ChildNodes.OfType<XmlElement>().ToList();
+            var signatureCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (var childElement in childElements) {
+                string childLoopId = childElement.GetAttribute("LoopId");
+                string signature = string.IsNullOrEmpty(childLoopId)
+                    ? childElement.Name
+                    : $"{childElement.Name}_{childLoopId}";
+                signatureCounts[signature] = signatureCounts.TryGetValue(signature, out int c) ? c + 1 : 1;
+            }
 
-            foreach (XmlNode childNode in element.ChildNodes) {
-                if (childNode is XmlElement childElement) {
-                    string childName = childElement.Name;
-                    string childLoopId = childElement.GetAttribute("LoopId");
+            var signatureSeen = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (var childElement in childElements) {
+                string childLoopId = childElement.GetAttribute("LoopId");
+                string signature = string.IsNullOrEmpty(childLoopId)
+                    ? childElement.Name
+                    : $"{childElement.Name}_{childLoopId}";
+                int occurrence = signatureSeen.TryGetValue(signature, out int s) ? s + 1 : 1;
+                signatureSeen[signature] = occurrence;
 
-                    // Create a unique signature so <Loop LoopId="N1"> and <Loop LoopId="PO1"> are treated as distinct nodes
-                    string signature = string.IsNullOrEmpty(childLoopId) ? childName : $"{childName}_{childLoopId}";
-                    SchemaNode parsedChild = BuildSchemaTreeFromXmlStatic(childElement, depth + 1);
-
-                    if (!childBySignature.TryGetValue(signature, out SchemaNode? existingChild)) {
-                        childBySignature[signature] = parsedChild;
-                        node.Children.Add(parsedChild);
-                    } else {
-                        MergeSchemaNodes(existingChild, parsedChild);
-                    }
+                SchemaNode parsedChild = BuildSchemaTreeFromXmlStatic(childElement, depth + 1);
+                if (signatureCounts[signature] > 1) {
+                    parsedChild.Name = $"{parsedChild.Name}[{occurrence}]";
                 }
+                node.Children.Add(parsedChild);
             }
 
             return node;

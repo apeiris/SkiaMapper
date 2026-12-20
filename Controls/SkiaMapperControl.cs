@@ -141,6 +141,10 @@ public class SkiaMapperControl : SKControl {
         editScriptItem.Click += EditScriptItem_Click;
         functoidContextMenu.Items.Add(editScriptItem);
 
+        var renameFunctoidItem = new ToolStripMenuItem("Rename Functoid...");
+        renameFunctoidItem.Click += RenameFunctoidItem_Click;
+        functoidContextMenu.Items.Add(renameFunctoidItem);
+
         var duplicateFunctoidItem = new ToolStripMenuItem("Duplicate Functoid");
         duplicateFunctoidItem.Click += DuplicateFunctoidItem_Click;
         functoidContextMenu.Items.Add(duplicateFunctoidItem);
@@ -711,6 +715,64 @@ public class SkiaMapperControl : SKControl {
         }
     }
 
+    private void RenameFunctoidItem_Click(object? sender, EventArgs e) {
+        if (contextTargetInstance == null) return;
+
+        string currentName = !string.IsNullOrWhiteSpace(contextTargetInstance.CustomDisplayName)
+            ? contextTargetInstance.CustomDisplayName
+            : (contextTargetInstance.IsScriptCustomized && !string.IsNullOrEmpty(contextTargetInstance.CustomMethodName)
+                ? contextTargetInstance.CustomMethodName
+                : (!string.IsNullOrWhiteSpace(contextTargetInstance.Definition?.Name)
+                    ? contextTargetInstance.Definition.Name
+                    : contextTargetInstance.GetActualMethodName()));
+
+        using var dialog = new Form {
+            Text = "Rename Functoid",
+            Width = 360,
+            Height = 145,
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            StartPosition = FormStartPosition.CenterParent,
+            MinimizeBox = false,
+            MaximizeBox = false
+        };
+        var label = new Label {
+            Text = "Functoid display name (leave empty to reset):",
+            Left = 12,
+            Top = 12,
+            Width = 320
+        };
+        var textBox = new TextBox {
+            Text = currentName,
+            Left = 12,
+            Top = 36,
+            Width = 320
+        };
+        var okButton = new Button {
+            Text = "OK",
+            DialogResult = DialogResult.OK,
+            Left = 176,
+            Top = 70,
+            Width = 75
+        };
+        var cancelButton = new Button {
+            Text = "Cancel",
+            DialogResult = DialogResult.Cancel,
+            Left = 257,
+            Top = 70,
+            Width = 75
+        };
+        dialog.Controls.AddRange(new Control[] { label, textBox, okButton, cancelButton });
+        dialog.AcceptButton = okButton;
+        dialog.CancelButton = cancelButton;
+
+        if (dialog.ShowDialog(this.FindForm()) == DialogResult.OK) {
+            string trimmed = textBox.Text.Trim();
+            contextTargetInstance.CustomDisplayName = string.IsNullOrEmpty(trimmed) ? null : trimmed;
+            isCanvasDirty = true;
+            Invalidate();
+        }
+    }
+
     private void DuplicateFunctoidItem_Click(object? sender, EventArgs e) {
         if (contextTargetInstance != null) {
             var duplicatedInstance = new FunctoidInstance {
@@ -719,9 +781,10 @@ public class SkiaMapperControl : SKControl {
                 Y = contextTargetInstance.Y + 25f,
                 Width = contextTargetInstance.Width,
                 Height = contextTargetInstance.Height,
-                Definition = contextTargetInstance.Definition,
+                Definition = contextTargetInstance.Definition?.Clone()!,
                 CustomScriptBody = contextTargetInstance.CustomScriptBody,
-                CustomMethodName = contextTargetInstance.CustomMethodName
+                CustomMethodName = contextTargetInstance.CustomMethodName,
+                CustomDisplayName = contextTargetInstance.CustomDisplayName
             };
 
             ActiveFunctoids.Add(duplicatedInstance);
@@ -887,11 +950,13 @@ public class SkiaMapperControl : SKControl {
 
             canvas.DrawRoundRect(rect, 4f, 4f, borderPaint);
 
-            string displayName = instance.IsScriptCustomized && !string.IsNullOrEmpty(instance.CustomMethodName)
-                ? instance.CustomMethodName
-                : (!string.IsNullOrWhiteSpace(instance.Definition?.Name)
-                    ? instance.Definition.Name
-                    : instance.GetActualMethodName());
+            string displayName = !string.IsNullOrWhiteSpace(instance.CustomDisplayName)
+                ? instance.CustomDisplayName
+                : (instance.IsScriptCustomized && !string.IsNullOrEmpty(instance.CustomMethodName)
+                    ? instance.CustomMethodName
+                    : (!string.IsNullOrWhiteSpace(instance.Definition?.Name)
+                        ? instance.Definition.Name
+                        : instance.GetActualMethodName()));
 
             canvas.DrawText(displayName, rect.MidX + (accentBarWidth / 2f), rect.MidY + 4f, SKTextAlign.Center, gFont, textPaint);
 
@@ -1643,7 +1708,7 @@ public class SkiaMapperControl : SKControl {
                     Y = localY,
                     Width = 110f,
                     Height = 36f,
-                    Definition = draggingPaletteFunctoid,
+                    Definition = draggingPaletteFunctoid.Clone(),
                     CustomScriptBody = draggingPaletteFunctoid.ScriptTemplate?.Trim(),
                     CustomMethodName = defaultMethodName
                 };
@@ -1761,6 +1826,70 @@ public class SkiaMapperControl : SKControl {
         float deltaY = mouseY - dragStartY;
         float ratio = scrollMaxVirtual / scrollableTrack;
         return Math.Clamp(dragStartScrollY - (deltaY * ratio), -scrollMaxVirtual, 0f);
+    }
+
+    internal static bool IsTreeCollapsed(SchemaNode? root) {
+        if (root?.Children == null) return true;
+        foreach (var child in root.Children) {
+            if (HasAnyExpandedNode(child)) return false;
+        }
+        return true;
+    }
+
+    private static bool HasAnyExpandedNode(SchemaNode node) {
+        if (node.Children != null && node.Children.Count > 0) {
+            if (node.IsExpanded) return true;
+            foreach (var child in node.Children) {
+                if (HasAnyExpandedNode(child)) return true;
+            }
+        }
+        return false;
+    }
+
+    internal static void ToggleTreeCollapse(SchemaNode? root) {
+        if (root == null) return;
+        bool expand = IsTreeCollapsed(root);
+        root.IsExpanded = true;
+        if (root.Children != null) {
+            foreach (var child in root.Children) {
+                SetExpandedRecursive(child, expand);
+            }
+        }
+    }
+
+    private static void SetExpandedRecursive(SchemaNode node, bool isExpanded) {
+        if (node.Children != null && node.Children.Count > 0) {
+            node.IsExpanded = isExpanded;
+            foreach (var child in node.Children) {
+                SetExpandedRecursive(child, isExpanded);
+            }
+        }
+    }
+
+    internal static void DrawCollapseTreeIcon(SKCanvas canvas, SKRect rect, SKPaint strokePaint, bool isCollapsed) {
+        float cx = rect.MidX;
+        float cy = rect.MidY;
+        using var path = new SKPath();
+        if (isCollapsed) {
+            // Top chevron pointing up-outward
+            path.MoveTo(cx - 4.5f, cy - 1.5f);
+            path.LineTo(cx, cy - 5f);
+            path.LineTo(cx + 4.5f, cy - 1.5f);
+            // Bottom chevron pointing down-outward
+            path.MoveTo(cx - 4.5f, cy + 1.5f);
+            path.LineTo(cx, cy + 5f);
+            path.LineTo(cx + 4.5f, cy + 1.5f);
+        } else {
+            // Top chevron pointing down-inward
+            path.MoveTo(cx - 4.5f, cy - 5f);
+            path.LineTo(cx, cy - 1.5f);
+            path.LineTo(cx + 4.5f, cy - 5f);
+            // Bottom chevron pointing up-inward
+            path.MoveTo(cx - 4.5f, cy + 5f);
+            path.LineTo(cx, cy + 1.5f);
+            path.LineTo(cx + 4.5f, cy + 5f);
+        }
+        canvas.DrawPath(path, strokePaint);
     }
 
     internal static float PopulateNodeYCache(SchemaNode? root, Dictionary<string, float> cache) {
@@ -2002,9 +2131,25 @@ public class SkiaMapperControl : SKControl {
                 ActiveFunctoids.Clear();
                 if (state.ActiveFunctoids != null) {
                     foreach (var f in state.ActiveFunctoids) {
+                        if (f.Definition != null) {
+                            var liveDef = AvailableFunctoids.FirstOrDefault(d => d.Id == f.Definition.Id);
+                            if (liveDef != null) {
+                                bool wasCustomized = f.IsScriptCustomized;
+                                f.Definition = liveDef.Clone();
+                                if (!wasCustomized && !string.IsNullOrWhiteSpace(liveDef.ScriptTemplate)) {
+                                    f.CustomScriptBody = liveDef.ScriptTemplate.Trim();
+                                }
+                            }
+                        }
+
                         string? scriptMethod = FunctoidInstance.ExtractScriptMethodName(f.CustomScriptBody ?? f.Definition?.ScriptTemplate);
                         if (!string.IsNullOrWhiteSpace(scriptMethod)) {
                             f.CustomMethodName = scriptMethod;
+                        }
+                        if (f.Definition != null && !string.IsNullOrWhiteSpace(f.CustomScriptBody)) {
+                            var constraints = FunctoidAnalyzer.AnalyzeTemplate(f.CustomScriptBody);
+                            f.Definition.InputParametersCount = constraints.InitialSlots;
+                            f.Definition.IsVariable = constraints.IsVariable;
                         }
                         ActiveFunctoids.Add(f);
                     }
@@ -2107,11 +2252,16 @@ public class SkiaMapperControl : SKControl {
 
             if (instance.Definition != null) {
                 instance.Definition.InputParametersCount = parsedSlotsCount;
+                instance.Definition.IsVariable = constraints.IsVariable;
             }
 
+            string? oldMethodName = instance.CustomMethodName;
             string extractedName = ExtractMethodNameFromTemplate(updatedCode, instance.Definition?.Name ?? "Functoid");
             if (!string.IsNullOrWhiteSpace(extractedName)) {
                 instance.CustomMethodName = extractedName;
+                if (!string.Equals(oldMethodName, extractedName, StringComparison.Ordinal)) {
+                    instance.CustomDisplayName = null;
+                }
             }
         }
 

@@ -49,6 +49,7 @@ public class DestinationSchemaControl : SKControl {
                 _pendingDestinationXml = null;
             }
             _destinationPath = value;
+            UpdateDestinationWatcher();
             Invalidate();
         }
     }
@@ -82,6 +83,7 @@ public class DestinationSchemaControl : SKControl {
     private SKRect destinationFileEditRect;
     private SKRect destinationFindRect;
     private SKRect destinationHelpRect;
+    private SKRect destinationCollapseRect;
     private const float HeaderHeight = 32f;
 
     private readonly HashSet<string> _searchMatches = new(StringComparer.Ordinal);
@@ -96,6 +98,9 @@ public class DestinationSchemaControl : SKControl {
     private SKTypeface? iconTypeface;
     private ContextMenuStrip? _nodeContextMenu;
     private string? _contextTargetNodePath;
+    private FileSystemWatcher? _destinationWatcher;
+    private DateTime _lastLoadedWriteTimeUtc = DateTime.MinValue;
+    private bool _suppressWatcherReload = false;
     #endregion
 
     public DestinationSchemaControl() {
@@ -114,6 +119,63 @@ public class DestinationSchemaControl : SKControl {
         } catch { }
 
         InitializeNodeContextMenu();
+    }
+
+    private void UpdateDestinationWatcher() {
+        _destinationWatcher?.Dispose();
+        _destinationWatcher = null;
+        _lastLoadedWriteTimeUtc = DateTime.MinValue;
+
+        if (string.IsNullOrWhiteSpace(_destinationPath) || !File.Exists(_destinationPath)) return;
+
+        try {
+            _lastLoadedWriteTimeUtc = File.GetLastWriteTimeUtc(_destinationPath);
+            string? dir = Path.GetDirectoryName(_destinationPath);
+            string fileName = Path.GetFileName(_destinationPath);
+            if (string.IsNullOrWhiteSpace(dir) || string.IsNullOrWhiteSpace(fileName)) return;
+
+            _destinationWatcher = new FileSystemWatcher(dir, fileName) {
+                NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName,
+                EnableRaisingEvents = true
+            };
+            _destinationWatcher.Changed += OnWatchedDestinationFileChanged;
+            _destinationWatcher.Created += OnWatchedDestinationFileChanged;
+            _destinationWatcher.Renamed += OnWatchedDestinationFileChanged;
+        } catch {
+            // Non-fatal if filesystem watcher cannot be attached
+        }
+    }
+
+    private void OnWatchedDestinationFileChanged(object sender, FileSystemEventArgs e) {
+        if (_suppressWatcherReload || IsDisposed || !IsHandleCreated) return;
+        try {
+            BeginInvoke(new Action(() => {
+                if (IsDisposed || string.IsNullOrWhiteSpace(_destinationPath) || !File.Exists(_destinationPath)) return;
+                DateTime writeTime = File.GetLastWriteTimeUtc(_destinationPath);
+                if (writeTime <= _lastLoadedWriteTimeUtc) return;
+                ReloadEditedDestinationSchema(_destinationPath);
+            }));
+        } catch { }
+    }
+
+    internal bool ReloadEditedDestinationSchema(string filePath) {
+        if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath)) return false;
+        try {
+            SchemaNode? reloadedRoot = MainForm.LoadSchemaFromFile(filePath);
+            if (reloadedRoot == null) return false;
+
+            _destinationRoot = reloadedRoot;
+            _lastLoadedWriteTimeUtc = File.GetLastWriteTimeUtc(filePath);
+            ClearSearchHighlights();
+            RebuildNodeYCache();
+            DestinationSchemaEdited?.Invoke(this, EventArgs.Empty);
+            Invalidate();
+            this.Parent?.Invalidate();
+            return true;
+        } catch (Exception ex) {
+            MessageBox.Show($"Failed to reload edited schema:\n{ex.Message}", "Schema Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return false;
+        }
     }
 
     private void InitializeNodeContextMenu() {
@@ -301,10 +363,33 @@ public class DestinationSchemaControl : SKControl {
         }
 
         string segment = segments[nextSegmentIndex].Trim();
-        foreach (var child in current.ChildNodes.OfType<XmlElement>()) {
-            if (XmlElementMatchesSegment(child, segment)) {
-                CollectMatchingElements(child, segments, nextSegmentIndex + 1, lastElementIndex, results);
+        int? occurrenceIndex = null;
+        if (segment.EndsWith("]", StringComparison.Ordinal)) {
+            int lastOpen = segment.LastIndexOf('[');
+            if (lastOpen > 0) {
+                string suffix = segment.Substring(lastOpen + 1, segment.Length - lastOpen - 2).Trim();
+                if (int.TryParse(suffix, out int parsedIdx) && parsedIdx >= 1) {
+                    occurrenceIndex = parsedIdx;
+                    segment = segment.Substring(0, lastOpen).Trim();
+                }
             }
+        }
+
+        var matchingChildren = current.ChildNodes
+            .OfType<XmlElement>()
+            .Where(child => XmlElementMatchesSegment(child, segment))
+            .ToList();
+
+        if (occurrenceIndex.HasValue) {
+            int zeroBased = occurrenceIndex.Value - 1;
+            if (zeroBased >= 0 && zeroBased < matchingChildren.Count) {
+                CollectMatchingElements(matchingChildren[zeroBased], segments, nextSegmentIndex + 1, lastElementIndex, results);
+            }
+            return;
+        }
+
+        foreach (var child in matchingChildren) {
+            CollectMatchingElements(child, segments, nextSegmentIndex + 1, lastElementIndex, results);
         }
     }
 
@@ -378,8 +463,12 @@ public class DestinationSchemaControl : SKControl {
         destinationFileEllipsisRect = new SKRect(w - btnWidth - 6f, (HeaderHeight - btnHeight) / 2f, w - 6f, (HeaderHeight + btnHeight) / 2f);
         destinationFileViewRect = new SKRect(destinationFileEllipsisRect.Left - btnWidth - 4f, destinationFileEllipsisRect.Top, destinationFileEllipsisRect.Left - 4f, destinationFileEllipsisRect.Bottom);
         destinationFileEditRect = new SKRect(destinationFileViewRect.Left - btnWidth - 4f, destinationFileViewRect.Top, destinationFileViewRect.Left - 4f, destinationFileViewRect.Bottom);
+        bool showCollapseTree = _destinationRoot != null;
         destinationFindRect = new SKRect(destinationFileEditRect.Left - btnWidth - 4f, destinationFileEditRect.Top, destinationFileEditRect.Left - 4f, destinationFileEditRect.Bottom);
         destinationHelpRect = new SKRect(destinationFindRect.Left - btnWidth - 4f, destinationFindRect.Top, destinationFindRect.Left - 4f, destinationFindRect.Bottom);
+        destinationCollapseRect = showCollapseTree
+            ? new SKRect(destinationHelpRect.Left - btnWidth - 4f, destinationHelpRect.Top, destinationHelpRect.Left - 4f, destinationHelpRect.Bottom)
+            : SKRect.Empty;
 
         using (var btnBg = new SKPaint { Color = new SKColor(210, 220, 235), Style = SKPaintStyle.Fill, IsAntialias = true })
         using (var btnBorder = new SKPaint { Color = new SKColor(160, 175, 195), Style = SKPaintStyle.Stroke, StrokeWidth = 1f, IsAntialias = true })
@@ -419,9 +508,16 @@ public class DestinationSchemaControl : SKControl {
             SchemaFindDialog.DrawFindIcon(canvas, destinationFindRect, iconStroke);
 
             HelpNotePopup.DrawHelpButton(canvas, destinationHelpRect, btnBg, btnBorder, _headerButtonFont, btnTextPaint);
+
+            if (showCollapseTree) {
+                canvas.DrawRoundRect(destinationCollapseRect, 3f, 3f, btnBg);
+                canvas.DrawRoundRect(destinationCollapseRect, 3f, 3f, btnBorder);
+                SkiaMapperControl.DrawCollapseTreeIcon(canvas, destinationCollapseRect, iconStroke, SkiaMapperControl.IsTreeCollapsed(_destinationRoot));
+            }
         }
 
-        SKRect labelClipRect = new SKRect(0, 0, destinationHelpRect.Left - 4f, HeaderHeight);
+        float labelRightEdge = showCollapseTree ? destinationCollapseRect.Left - 4f : destinationHelpRect.Left - 4f;
+        SKRect labelClipRect = new SKRect(0, 0, labelRightEdge, HeaderHeight);
         string activeDestPath = !string.IsNullOrWhiteSpace(_destinationPath) ? _destinationPath : MainForm.DestinationPath;
         string baseLabelText = !string.IsNullOrWhiteSpace(activeDestPath)
             ? $"Destination Document: {Path.GetFileName(activeDestPath)}"
@@ -600,6 +696,14 @@ public class DestinationSchemaControl : SKControl {
                     helpText);
                     return;
             }
+            if (!destinationCollapseRect.IsEmpty && destinationCollapseRect.Contains(e.X, e.Y)) {
+                SkiaMapperControl.ToggleTreeCollapse(_destinationRoot);
+                destinationVirtualScrollY = 0f;
+                RebuildNodeYCache();
+                Invalidate();
+                this.Parent?.Invalidate();
+                return;
+            }
             return;
         }
 
@@ -689,6 +793,7 @@ public class DestinationSchemaControl : SKControl {
             _isDestinationModified = false;
             _pendingDestinationXml = null;
             _destinationPath = filePath;
+            UpdateDestinationWatcher();
             DestinationPathChanged?.Invoke(this, filePath);
             try {
                 _destinationRoot = MainForm.LoadSchemaFromFile(filePath);
@@ -732,24 +837,26 @@ public class DestinationSchemaControl : SKControl {
                 string savePath = !string.IsNullOrWhiteSpace(editor.SavedAsFilePath)
                     ? editor.SavedAsFilePath
                     : _destinationPath;
-                File.WriteAllText(savePath, editor.ScriptContent, new System.Text.UTF8Encoding(false));
+                _suppressWatcherReload = true;
+                try {
+                    File.WriteAllText(savePath, editor.ScriptContent, new System.Text.UTF8Encoding(false));
+                } finally {
+                    _suppressWatcherReload = false;
+                }
                 _isDestinationModified = false;
                 _pendingDestinationXml = null;
                 MainForm.LogSink?.Invoke($"Saved destination schema: {savePath}", "INFO", nameof(EditDestinationSchema));
 
                 if (!string.Equals(savePath, _destinationPath, StringComparison.OrdinalIgnoreCase)) {
                     _destinationPath = savePath;
+                    UpdateDestinationWatcher();
                     DestinationPathChanged?.Invoke(this, savePath);
                 }
 
                 if (!string.Equals(editor.ScriptContent, xmlContent, StringComparison.Ordinal)) {
-                    try {
-                        _destinationRoot = MainForm.LoadSchemaFromFile(savePath);
-                        RebuildNodeYCache();
-                        DestinationSchemaEdited?.Invoke(this, EventArgs.Empty);
-                    } catch (Exception ex) {
-                        MessageBox.Show($"Failed to reload edited schema:\n{ex.Message}", "Schema Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                    }
+                    ReloadEditedDestinationSchema(savePath);
+                } else if (File.Exists(savePath)) {
+                    _lastLoadedWriteTimeUtc = File.GetLastWriteTimeUtc(savePath);
                 }
                 Invalidate();
             }
@@ -828,6 +935,8 @@ public class DestinationSchemaControl : SKControl {
 
     protected override void Dispose(bool disposing) {
         if (disposing) {
+            _destinationWatcher?.Dispose();
+            _destinationWatcher = null;
             _findDialog?.Dispose();
             _findDialog = null;
         }

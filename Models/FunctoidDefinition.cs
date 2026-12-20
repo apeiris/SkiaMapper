@@ -41,6 +41,17 @@ public class FunctoidDefinition {
     // --- NEW: Tracks whether Roslyn found a 'params' array modifier ---
     [XmlAttribute("isVariable")]
     public bool IsVariable { get; set; } = false;
+
+    public FunctoidDefinition Clone() => new() {
+        Id = Id,
+        Name = Name,
+        CategoryId = CategoryId,
+        MethodNameFormat = MethodNameFormat,
+        JoinOperator = JoinOperator,
+        ScriptTemplate = ScriptTemplate,
+        InputParametersCount = InputParametersCount,
+        IsVariable = IsVariable
+    };
 }
 
 public class FunctoidInstance {
@@ -54,6 +65,7 @@ public class FunctoidInstance {
     // Dynamic scripting overrides
     public string? CustomScriptBody { get; set; }
     public string? CustomMethodName { get; set; }
+    public string? CustomDisplayName { get; set; }
 
     [XmlIgnore]
     public bool IsScriptCustomized => Definition != null &&
