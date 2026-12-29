@@ -226,7 +226,7 @@
 		<ScriptTemplate>
 			<![CDATA[
       public string CurrentDate() {
-          return DateTime.Now.ToString("yyyy-MM-dd");
+          return DateTime.Now.ToString("yyyyMMdd");
       }
       ]]>
 		</ScriptTemplate>
@@ -307,50 +307,25 @@ public static string GetStatementDateQualifier(string fromDate, string throughDa
 		</ScriptTemplate>
 	</Functoid>
 
+    
 
 
-	<Functoid name="ToEdiD8" catId="4" Id="415" >
-		<MethodNameFormat>FormatToEdiD8({0})</MethodNameFormat>
+	<Functoid name="ToEdiTime" catId="4" Id="416" >
+		<MethodNameFormat>({0},{1})</MethodNameFormat>
 		<ScriptTemplate>
 			<![CDATA[
-            public string FormatToEdiD8(string rawDate){
-		        if (string.IsNullOrWhiteSpace(rawDate))     return string.Empty;
-                string cleaned = rawDate.Trim();
-                // Supported UB-04 / OCR input formats (MMDDYYYY first, plus delimited & ISO fallbacks)
-                string[] formats =
-                    {
-                        "MMddyyyy",
-                        "M/d/yyyy",
-                        "MM/dd/yyyy",
-                        "M-d-yyyy",
-                        "MM-dd-yyyy",
-                        "yyyyMMdd",
-                        "yyyy-MM-dd"
-                    };
-
-                if (DateTime.TryParseExact(
-                    cleaned,
-                    formats,
-                    CultureInfo.InvariantCulture,
-                    DateTimeStyles.None,
-                    out DateTime parsedDate))
-                {
-                    return parsedDate.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
-                }
-
-                // Fallback: if 8 digits are present with unexpected separators (e.g. "11 11 1926")
-                string digitsOnly = new string(Array.FindAll(cleaned.ToCharArray(), char.IsDigit));
-                if (digitsOnly.Length == 8 &&
-                    DateTime.TryParseExact(digitsOnly, "MMddyyyy", CultureInfo.InvariantCulture, DateTimeStyles.None, out parsedDate))
-                {
-                    return parsedDate.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
-                }
-
-                return string.Empty;
-	}
+        	public string ToEdiTime(string hour, string minute = "00", string format = "HHmm")
+            {
+                int h = int.TryParse(hour, out int parsedH) ? parsedH : 0;
+                int m = int.TryParse(minute, out int parsedM) ? parsedM : 0;
+                return new TimeOnly(h, m).ToString(format);
+            }
       ]]>
 		</ScriptTemplate>
 	</Functoid>
+	
+	
+	
 	<Functoid name="To Age" catId="4" Id="420" >
 		<MethodNameFormat>DateTime.Now.ToString("yyyy-MM-dd")</MethodNameFormat>
 		<ScriptTemplate>

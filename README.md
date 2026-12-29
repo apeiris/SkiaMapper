@@ -41,10 +41,14 @@ The visual mapper workspace is divided into three core operational zones: the **
 
 ### 2. Workspace Canvas & Functoid Toolbox (Center & Floating - `SkiaMapperControl`)
 * **Interactive Wiring**: Drag connections directly from source nodes into functoid input ports, or link functoid outputs directly to destination nodes using smooth Bezier curve vector links.
+* **Group Boxes & Wire Conduit Boxes**:
+  * **Group Boxes**: Left-click and drag an empty area on the canvas to mark a group box around functoids (hold `Ctrl` + left-drag inside a group box to draw a nested group box). Group boxes can be moved via their top-right 6-dot drag handle or body (clamped inside any parent group box; hold `Alt` to move out), resized, renamed, colored via **Set Group Color...** / **Reset Color**, or ungrouped via right-click context menu. Selected group boxes show a dotted border without altering their color, and wires can pass directly through them.
+  * **Wire Conduit Boxes**: Right-click an empty canvas area or inside an existing group box and choose **Add Wire Conduit Box** from the context menu. Drop wires onto its `+` port or left side to create numbered paired pass-through channels, then drag outgoing wires from the matching right-side output ports.
 * **Functoid Instances**:
   * **Dynamic Scaling**: Scale functoid blocks using the mouse wheel over canvas nodes.
   * **Port Auto-Expansion**: Variadic methods (`params` arrays) dynamically expand input ports as additional connection wires are attached.
   * **Customization Tracker**: Shows a red modification dot on functoids whose C# script signature or body has been edited.
+  * **`LogEmit` Support**: Built-in and custom functoid scripts can call `LogEmit(message, level, source)` to write directly to the UI Log panel.
 * **Floating Tool Palette**:
   * Contains categorized functoids (Conversion, Scientific, Database, Advanced, Scripting).
   * **Canvas Actions**: Save mapping configuration (`.xslt`), Load existing map, Clear Canvas, or Execute XSLT transformation.

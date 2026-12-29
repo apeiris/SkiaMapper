@@ -32,6 +32,10 @@ namespace SkiaMapper.Models {
         [XmlArrayItem("DestinationConstant")]
         public List<DestinationConstant> DestinationConstants { get; set; } = new();
 
+        [XmlArray("CanvasGroups")]
+        [XmlArrayItem("CanvasFunctoidGroup")]
+        public List<CanvasFunctoidGroup> CanvasGroups { get; set; } = new();
+
         [XmlElement("LeftTreeWidth")]
         public float LeftTreeWidth { get; set; }
 
@@ -112,5 +116,39 @@ namespace SkiaMapper.Models {
                 }
             }
         }
+    }
+
+    public class CanvasFunctoidGroup {
+        [XmlAttribute("Id")]
+        public Guid Id { get; set; } = Guid.NewGuid();
+
+        [XmlAttribute("Name")]
+        public string Name { get; set; } = "Group";
+
+        [XmlAttribute("X")]
+        public float X { get; set; }
+
+        [XmlAttribute("Y")]
+        public float Y { get; set; }
+
+        [XmlAttribute("Width")]
+        public float Width { get; set; }
+
+        [XmlAttribute("Height")]
+        public float Height { get; set; }
+
+        [XmlAttribute("IsWireConduit")]
+        public bool IsWireConduit { get; set; }
+
+        [XmlAttribute("ColorHex")]
+        public string? ColorHex { get; set; }
+
+        [XmlArray("FunctoidIds")]
+        [XmlArrayItem("Id")]
+        public List<Guid> FunctoidIds { get; set; } = new();
+
+        [XmlArray("PassThroughChannels")]
+        [XmlArrayItem("Channel")]
+        public List<int> PassThroughChannels { get; set; } = new();
     }
 }

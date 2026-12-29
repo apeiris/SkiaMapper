@@ -97,6 +97,9 @@ namespace SkiaMapper.Services {
 
             codeBuilder.AppendLine("namespace SkiaMapper.Dynamic {");
             codeBuilder.AppendLine("    public class FunctoidExtension {");
+            codeBuilder.AppendLine("        public static Action<string, string, string>? LogCallback { get; set; }");
+            codeBuilder.AppendLine("        public static void LogEmit(string message, string level = \"INFO\", string source = \"Functoid\") => LogCallback?.Invoke(message, level, source);");
+            codeBuilder.AppendLine();
 
             var usedFunctoidIds = _connections
                 .Where(c => c.Source != null && c.Source.Type == ConnectionEndpointType.Functoid && c.Source.FunctoidInstanceId.HasValue)
@@ -179,8 +182,13 @@ namespace SkiaMapper.Services {
             ms.Seek(0, SeekOrigin.Begin);
             Assembly assembly = Assembly.Load(ms.ToArray());
             Type type = assembly.GetType("SkiaMapper.Dynamic.FunctoidExtension")!;
+            var logProp = type.GetProperty("LogCallback", BindingFlags.Public | BindingFlags.Static);
+            Action<string, string, string> forwardLog = (msg, level, source) => (LogSinkOverride ?? MainForm.LogSink)?.Invoke(msg, level, source);
+            logProp?.SetValue(null, forwardLog);
             return Activator.CreateInstance(type)!;
         }
+
+        internal Action<string, string, string>? LogSinkOverride { get; set; }
 
 
         private string CompileXsltPayload() {
@@ -598,13 +606,16 @@ namespace SkiaMapper.Services {
             loopIdAttr = null;
             string trimmed = (rawName ?? string.Empty).Trim();
 
-            // Strip trailing 1-based occurrence index suffix like DTP[1] or Loop [2300][2]
+            // Strip trailing 1-based occurrence index suffix like DTP[1] or Loop [2300][2],
+            // but preserve numeric Loop [<id>] attributes like Loop [2300].
             if (trimmed.EndsWith("]", StringComparison.Ordinal)) {
                 int lastOpen = trimmed.LastIndexOf('[');
                 if (lastOpen > 0) {
+                    string beforeLastBracket = trimmed.Substring(0, lastOpen).Trim();
                     string suffix = trimmed.Substring(lastOpen + 1, trimmed.Length - lastOpen - 2).Trim();
-                    if (int.TryParse(suffix, out _)) {
-                        trimmed = trimmed.Substring(0, lastOpen).Trim();
+                    bool isLoopIdBracket = string.Equals(beforeLastBracket, "Loop", StringComparison.OrdinalIgnoreCase);
+                    if (!isLoopIdBracket && int.TryParse(suffix, out _)) {
+                        trimmed = beforeLastBracket;
                     }
                 }
             }
@@ -651,9 +662,27 @@ namespace SkiaMapper.Services {
             public string? LoopSourcePath { get; set; }
         }
 
-        private string TraceSourceEndpoint(ConnectionEndpoint source, out bool isFunctoidCall, string activeQualifier = null) {
+        private string TraceSourceEndpoint(ConnectionEndpoint source, out bool isFunctoidCall, string activeQualifier = null, HashSet<(Guid, int)>? visitedGroupChannels = null) {
             isFunctoidCall = false;
             if (source == null) return string.Empty;
+
+            if (source.Type == ConnectionEndpointType.Group && source.GroupId.HasValue) {
+                visitedGroupChannels ??= new HashSet<(Guid, int)>();
+                var channelKey = (source.GroupId.Value, source.GroupChannelId);
+                if (!visitedGroupChannels.Add(channelKey)) return string.Empty;
+
+                var incoming = _connections.FirstOrDefault(c =>
+                    c.Target != null &&
+                    c.Target.Type == ConnectionEndpointType.Group &&
+                    c.Target.GroupId == source.GroupId.Value &&
+                    c.Target.GroupChannelId == source.GroupChannelId);
+
+                if (incoming?.Source != null) {
+                    return TraceSourceEndpoint(incoming.Source, out isFunctoidCall, activeQualifier, visitedGroupChannels);
+                }
+
+                return string.Empty;
+            }
 
             if (source.Type == ConnectionEndpointType.Functoid && source.FunctoidInstanceId.HasValue) {
                 isFunctoidCall = true;
@@ -699,10 +728,22 @@ namespace SkiaMapper.Services {
                                 argumentExpressions.Add($"string(//{cleanPath})");
                             }
                         } else if (matchingWire.Source.Type == ConnectionEndpointType.Functoid) {
-                            string nestedCall = TraceSourceEndpoint(matchingWire.Source, out bool innerIsFunctoid, derivedQualifier);
+                            string nestedCall = TraceSourceEndpoint(matchingWire.Source, out bool innerIsFunctoid, derivedQualifier, visitedGroupChannels);
                             argumentExpressions.Add(innerIsFunctoid || nestedCall.StartsWith("user:")
                                 ? nestedCall
                                 : $"string({nestedCall})");
+                        } else if (matchingWire.Source.Type == ConnectionEndpointType.Group) {
+                            string nestedCall = TraceSourceEndpoint(matchingWire.Source, out bool innerIsFunctoid, derivedQualifier, visitedGroupChannels);
+                            if (!string.IsNullOrEmpty(nestedCall)) {
+                                string? scriptBody = targetFunctoid.CustomScriptBody ?? targetFunctoid.Definition?.ScriptTemplate;
+                                if (innerIsFunctoid || nestedCall.StartsWith("user:") || IsXPathNodeIteratorSlot(scriptBody, slotIndex)) {
+                                    argumentExpressions.Add(nestedCall);
+                                } else {
+                                    argumentExpressions.Add($"string({nestedCall})");
+                                }
+                            } else {
+                                argumentExpressions.Add("''");
+                            }
                         }
                     } else {
                         if (_instanceFallbackParameterCache.TryGetValue(targetFunctoid.Id, out var customDefaults) &&
@@ -761,7 +802,7 @@ namespace SkiaMapper.Services {
             return null;
         }
 
-        private Guid? FindPdfLoopParentId(ConnectionEndpoint? source, HashSet<Guid>? visited = null) {
+        private Guid? FindPdfLoopParentId(ConnectionEndpoint? source, HashSet<Guid>? visited = null, HashSet<(Guid, int)>? visitedGroupChannels = null) {
             if (source == null) return null;
 
             if (source.Type == ConnectionEndpointType.SourceNode &&
@@ -780,8 +821,22 @@ namespace SkiaMapper.Services {
                     c.Target?.Type == ConnectionEndpointType.Functoid &&
                     c.Target.FunctoidInstanceId == source.FunctoidInstanceId.Value);
                 foreach (var input in inputs) {
-                    var found = FindPdfLoopParentId(input.Source, visited);
+                    var found = FindPdfLoopParentId(input.Source, visited, visitedGroupChannels);
                     if (found.HasValue) return found;
+                }
+            }
+
+            if (source.Type == ConnectionEndpointType.Group && source.GroupId.HasValue) {
+                visitedGroupChannels ??= new HashSet<(Guid, int)>();
+                var channelKey = (source.GroupId.Value, source.GroupChannelId);
+                if (!visitedGroupChannels.Add(channelKey)) return null;
+
+                var incoming = _connections.FirstOrDefault(c =>
+                    c.Target?.Type == ConnectionEndpointType.Group &&
+                    c.Target.GroupId == source.GroupId.Value &&
+                    c.Target.GroupChannelId == source.GroupChannelId);
+                if (incoming?.Source != null) {
+                    return FindPdfLoopParentId(incoming.Source, visited, visitedGroupChannels);
                 }
             }
 

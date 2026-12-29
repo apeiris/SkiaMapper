@@ -78,7 +78,7 @@
 	</ItemGroup>
 
 	<Target Name="RunTestsAfterBuild" AfterTargets="Build" Condition="'$(SkipPostBuildTests)' != 'true' and '$(DesignTimeBuild)' != 'true'">
-		<Exec Command="dotnet test &quot;$(MSBuildThisFileDirectory)SkiaMapper.Tests\SkiaMapper.Tests.csproj&quot; -p:SkipPostBuildTests=true -p:OutDir=&quot;$(OutDir)tests\&quot; --verbosity minimal" />
+		<Exec Command="dotnet test &quot;$(MSBuildThisFileDirectory)SkiaMapper.Tests\SkiaMapper.Tests.csproj&quot; -p:SkipPostBuildTests=true -p:OutDir=&quot;$(OutDir)tests/&quot; --verbosity minimal" />
 	</Target>
 	
 </Project>

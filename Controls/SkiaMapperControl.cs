@@ -1,21 +1,11 @@
-﻿using Microsoft.CodeAnalysis.CSharp.Syntax;
-using SkiaMapper.Forms;
+﻿using SkiaMapper.Forms;
 using SkiaMapper.Models;
 using SkiaSharp;
 using SkiaSharp.Views.Desktop;
-using System;
-using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
-using System.Drawing;
-using System.IO;
-using System.Linq;
-using System.Net;
 using System.Reflection;
-using System.Text;
-using System.Windows.Forms;
 using System.Xml;
-using System.Xml.Linq;
 using System.Xml.Serialization;
 using System.Xml.Xsl;
 
@@ -95,6 +85,66 @@ public class SkiaMapperControl : SKControl {
     private float toolboxScrollbarDragStartY = 0f;
     private float toolboxScrollbarDragStartScrollY = 0f;
 
+    private float canvasScrollY = 0f;
+    private bool isDraggingCanvasScrollbar = false;
+    private float canvasScrollbarDragStartY = 0f;
+    private float canvasScrollbarDragStartScrollY = 0f;
+
+    private ContextMenuStrip groupContextMenu = null!;
+    private ToolStripMenuItem addWireConduitInGroupItem = null!;
+    private ToolStripMenuItem resetGroupColorItem = null!;
+    private ContextMenuStrip canvasContextMenu = null!;
+    private PointF canvasContextClickPoint;
+    private readonly Dictionary<Guid, PointF> groupConduitStartPositions = new();
+    private CanvasFunctoidGroup? selectedCanvasGroup = null;
+    private CanvasFunctoidGroup? contextTargetGroup = null;
+    private CanvasFunctoidGroup? draggingCanvasGroup = null;
+    private CanvasFunctoidGroup? draggingParentGroup = null;
+    private CanvasFunctoidGroup? resizingCanvasGroup = null;
+    private GroupResizeEdges activeGroupResizeEdges = GroupResizeEdges.None;
+    private PointF groupDragStartMouse;
+    private float groupDragStartX = 0f;
+    private float groupDragStartY = 0f;
+    private float groupResizeStartWidth = 0f;
+    private float groupResizeStartHeight = 0f;
+    private readonly Dictionary<Guid, PointF> groupMemberStartPositions = new();
+    private bool isMarkingCanvasArea = false;
+    private PointF canvasMarkStart;
+    private PointF canvasMarkCurrent;
+
+    [Flags]
+    private enum GroupResizeEdges {
+        None = 0,
+        Left = 1,
+        Right = 2,
+        Top = 4,
+        Bottom = 8
+    }
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal float CanvasScrollY {
+        get => canvasScrollY;
+        set => canvasScrollY = Math.Clamp(value, GetMinCanvasScrollY(), 0f);
+    }
+
+    internal float GetCanvasContentHeight() {
+        float maxBottom = 0f;
+        foreach (var f in ActiveFunctoids) {
+            float bottom = f.Y + f.Height;
+            if (bottom > maxBottom) maxBottom = bottom;
+        }
+        foreach (var g in CanvasGroups) {
+            float bottom = g.Y + g.Height;
+            if (bottom > maxBottom) maxBottom = bottom;
+        }
+        return Math.Max(Height, maxBottom + 120f);
+    }
+
+    private float GetMinCanvasScrollY() {
+        float maxContent = GetCanvasContentHeight();
+        return maxContent > Height ? -(maxContent - Height) : 0f;
+    }
+
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public SchemaNode? SourceRoot {
         get => SourcePanelControl?.SourceRoot;
@@ -114,6 +164,9 @@ public class SkiaMapperControl : SKControl {
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public ObservableCollection<MappingConnection> Connections { get; } = [];
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public List<CanvasFunctoidGroup> CanvasGroups { get; } = [];
 
     private ConnectionEndpoint? dragSource = null;
     private PointF currentDragPoint;
@@ -157,6 +210,36 @@ public class SkiaMapperControl : SKControl {
         var deleteConnItem = new ToolStripMenuItem("Delete Connection Wire");
         deleteConnItem.Click += DeleteConnectionItem_Click;
         connectionContextMenu.Items.Add(deleteConnItem);
+
+        groupContextMenu = new ContextMenuStrip();
+        var renameGroupItem = new ToolStripMenuItem("Rename Group...");
+        renameGroupItem.Click += RenameGroupItem_Click;
+        groupContextMenu.Items.Add(renameGroupItem);
+
+        var setGroupColorItem = new ToolStripMenuItem("Set Group Color...");
+        setGroupColorItem.Click += SetGroupColorItem_Click;
+        groupContextMenu.Items.Add(setGroupColorItem);
+
+        resetGroupColorItem = new ToolStripMenuItem("Reset Color");
+        resetGroupColorItem.Click += ResetGroupColorItem_Click;
+        groupContextMenu.Items.Add(resetGroupColorItem);
+
+        var ungroupItem = new ToolStripMenuItem("Ungroup (Keep Functoids)");
+        ungroupItem.Click += UngroupItem_Click;
+        groupContextMenu.Items.Add(ungroupItem);
+
+        var deleteGroupItem = new ToolStripMenuItem("Delete Group & Functoids");
+        deleteGroupItem.Click += DeleteGroupItem_Click;
+        groupContextMenu.Items.Add(deleteGroupItem);
+
+        addWireConduitInGroupItem = new ToolStripMenuItem("Add Wire Conduit Box");
+        addWireConduitInGroupItem.Click += AddWireConduitItem_Click;
+        groupContextMenu.Items.Add(addWireConduitInGroupItem);
+
+        canvasContextMenu = new ContextMenuStrip();
+        var addWireConduitItem = new ToolStripMenuItem("Add Wire Conduit Box");
+        addWireConduitItem.Click += AddWireConduitItem_Click;
+        canvasContextMenu.Items.Add(addWireConduitItem);
 
         // 2. Mouse Wheel and Change Events
         this.MouseWheel += SkiaMapperControl_MouseWheel;
@@ -371,13 +454,20 @@ public class SkiaMapperControl : SKControl {
     private void ResetCanvasState() {
         ActiveFunctoids.Clear();
         Connections.Clear();
+        CanvasGroups.Clear();
         DestinationPanelControl?.ClearAllConstants();
         dragSource = null;
         draggingCanvasInstance = null;
         selectedCanvasInstance = null;
         selectedConnection = null;
+        selectedCanvasGroup = null;
         contextTargetInstance = null;
         contextTargetConnection = null;
+        contextTargetGroup = null;
+        draggingCanvasGroup = null;
+        draggingParentGroup = null;
+        isMarkingCanvasArea = false;
+        canvasScrollY = 0f;
         isCanvasDirty = false;
         SourcePanelControl?.SetDraggingNodePath(null);
         SourcePanelControl?.SetHighlightedWireSourcePaths(null);
@@ -440,32 +530,46 @@ public class SkiaMapperControl : SKControl {
 
         var sourcePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var visitedFunctoids = new HashSet<Guid>();
+        var visitedGroupChannels = new HashSet<(Guid, int)>();
         var functoidQueue = new Queue<Guid>();
+        var groupQueue = new Queue<(Guid, int)>();
 
-        if (selectedConnection.Source?.Type == ConnectionEndpointType.SourceNode &&
-            !string.IsNullOrWhiteSpace(selectedConnection.Source.NodePath)) {
-            sourcePaths.Add(selectedConnection.Source.NodePath);
-        } else if (selectedConnection.Source?.Type == ConnectionEndpointType.Functoid &&
-                   selectedConnection.Source.FunctoidInstanceId.HasValue) {
-            functoidQueue.Enqueue(selectedConnection.Source.FunctoidInstanceId.Value);
+        void EnqueueEndpoint(ConnectionEndpoint? ep) {
+            if (ep == null) return;
+            if (ep.Type == ConnectionEndpointType.SourceNode && !string.IsNullOrWhiteSpace(ep.NodePath)) {
+                sourcePaths.Add(ep.NodePath);
+            } else if (ep.Type == ConnectionEndpointType.Functoid && ep.FunctoidInstanceId.HasValue) {
+                functoidQueue.Enqueue(ep.FunctoidInstanceId.Value);
+            } else if (ep.Type == ConnectionEndpointType.Group && ep.GroupId.HasValue) {
+                groupQueue.Enqueue((ep.GroupId.Value, ep.GroupChannelId));
+            }
         }
 
-        while (functoidQueue.Count > 0) {
-            Guid fid = functoidQueue.Dequeue();
-            if (!visitedFunctoids.Add(fid)) continue;
+        EnqueueEndpoint(selectedConnection.Source);
 
-            foreach (var incoming in Connections) {
-                if (incoming.Target?.Type != ConnectionEndpointType.Functoid ||
-                    incoming.Target.FunctoidInstanceId != fid) {
-                    continue;
+        while (functoidQueue.Count > 0 || groupQueue.Count > 0) {
+            while (functoidQueue.Count > 0) {
+                Guid fid = functoidQueue.Dequeue();
+                if (!visitedFunctoids.Add(fid)) continue;
+
+                foreach (var incoming in Connections) {
+                    if (incoming.Target?.Type == ConnectionEndpointType.Functoid &&
+                        incoming.Target.FunctoidInstanceId == fid) {
+                        EnqueueEndpoint(incoming.Source);
+                    }
                 }
+            }
 
-                if (incoming.Source?.Type == ConnectionEndpointType.SourceNode &&
-                    !string.IsNullOrWhiteSpace(incoming.Source.NodePath)) {
-                    sourcePaths.Add(incoming.Source.NodePath);
-                } else if (incoming.Source?.Type == ConnectionEndpointType.Functoid &&
-                           incoming.Source.FunctoidInstanceId.HasValue) {
-                    functoidQueue.Enqueue(incoming.Source.FunctoidInstanceId.Value);
+            while (groupQueue.Count > 0) {
+                var chKey = groupQueue.Dequeue();
+                if (!visitedGroupChannels.Add(chKey)) continue;
+
+                foreach (var incoming in Connections) {
+                    if (incoming.Target?.Type == ConnectionEndpointType.Group &&
+                        incoming.Target.GroupId == chKey.Item1 &&
+                        incoming.Target.GroupChannelId == chKey.Item2) {
+                        EnqueueEndpoint(incoming.Source);
+                    }
                 }
             }
         }
@@ -615,8 +719,9 @@ public class SkiaMapperControl : SKControl {
         if (e.X >= centerLeft && e.X <= centerRight) {
             FunctoidInstance? hoveredFunctoid = ActiveFunctoids.LastOrDefault(f => {
                 float absX = centerLeft + f.X;
+                float screenY = f.Y + canvasScrollY;
                 return e.X >= absX && e.X <= absX + f.Width &&
-                       e.Y >= f.Y && e.Y <= f.Y + f.Height;
+                       e.Y >= screenY && e.Y <= screenY + f.Height;
             });
 
             if (hoveredFunctoid != null) {
@@ -624,6 +729,17 @@ public class SkiaMapperControl : SKControl {
                 hoveredFunctoid.Width = Math.Clamp(hoveredFunctoid.Width * scaleFactor, 80f, 300f);
                 hoveredFunctoid.Height = Math.Clamp(hoveredFunctoid.Height * scaleFactor, 40f, 150f);
                 Invalidate();
+                return;
+            }
+
+            float minCanvasScrollY = GetMinCanvasScrollY();
+            if (minCanvasScrollY < 0f) {
+                int scrollDelta = e.Delta > 0 ? 40 : -40;
+                float updated = Math.Clamp(canvasScrollY + scrollDelta, minCanvasScrollY, 0f);
+                if (updated != canvasScrollY) {
+                    canvasScrollY = updated;
+                    Invalidate();
+                }
                 return;
             }
         }
@@ -677,6 +793,9 @@ public class SkiaMapperControl : SKControl {
         }
 
         ActiveFunctoids.Remove(instance);
+        foreach (var group in GetRenderOrderedCanvasGroups()) {
+            group.FunctoidIds.Remove(targetId);
+        }
         if (selectedCanvasInstance == instance) selectedCanvasInstance = null;
         if (contextTargetInstance == instance) contextTargetInstance = null;
         Invalidate();
@@ -685,6 +804,12 @@ public class SkiaMapperControl : SKControl {
     private void RemoveConnection(MappingConnection connection) {
         bool wasSelected = ReferenceEquals(selectedConnection, connection);
         Connections.Remove(connection);
+        if (connection.Target?.Type == ConnectionEndpointType.Group) {
+            CleanupUnusedGroupChannel(connection.Target.GroupId, connection.Target.GroupChannelId);
+        }
+        if (connection.Source?.Type == ConnectionEndpointType.Group) {
+            CleanupUnusedGroupChannel(connection.Source.GroupId, connection.Source.GroupChannelId);
+        }
         if (ReferenceEquals(contextTargetConnection, connection)) contextTargetConnection = null;
         if (wasSelected) {
             SetSelectedConnection(null);
@@ -703,6 +828,121 @@ public class SkiaMapperControl : SKControl {
         if (contextTargetConnection != null) {
             RemoveConnection(contextTargetConnection);
         }
+    }
+
+    private void RenameGroupItem_Click(object? sender, EventArgs e) {
+        if (contextTargetGroup == null) return;
+        string? updated = PromptSingleLineText("Rename Group", "Group name:", contextTargetGroup.Name);
+        if (updated != null) {
+            string trimmed = updated.Trim();
+            if (!string.IsNullOrEmpty(trimmed)) {
+                contextTargetGroup.Name = trimmed;
+                isCanvasDirty = true;
+                Invalidate();
+            }
+        }
+    }
+
+    private void UngroupItem_Click(object? sender, EventArgs e) {
+        if (contextTargetGroup != null) {
+            RemoveGroupConnections(contextTargetGroup.Id);
+            CanvasGroups.Remove(contextTargetGroup);
+            if (ReferenceEquals(selectedCanvasGroup, contextTargetGroup)) selectedCanvasGroup = null;
+            contextTargetGroup = null;
+            isCanvasDirty = true;
+            Invalidate();
+        }
+    }
+
+    private void DeleteGroupItem_Click(object? sender, EventArgs e) {
+        if (contextTargetGroup == null) return;
+        var memberIds = contextTargetGroup.FunctoidIds.ToHashSet();
+        var membersToRemove = ActiveFunctoids.Where(f => memberIds.Contains(f.Id)).ToList();
+        foreach (var member in membersToRemove) {
+            RemoveFunctoidAndConnections(member);
+        }
+        RemoveGroupConnections(contextTargetGroup.Id);
+        CanvasGroups.Remove(contextTargetGroup);
+        if (ReferenceEquals(selectedCanvasGroup, contextTargetGroup)) selectedCanvasGroup = null;
+        contextTargetGroup = null;
+        isCanvasDirty = true;
+        Invalidate();
+    }
+
+    private void AddWireConduitItem_Click(object? sender, EventArgs e) {
+        float centerLeft = leftTreeWidth;
+        float centerRight = Width - rightTreeWidth;
+        float canvasWidth = Math.Max(120f, centerRight - centerLeft);
+        const float boxW = 96f;
+        const float boxH = 84f;
+
+        float localX = Math.Clamp(canvasContextClickPoint.X - centerLeft - (boxW / 2f), 8f, Math.Max(8f, canvasWidth - boxW - 8f));
+        float localY = Math.Max(8f, canvasContextClickPoint.Y - canvasScrollY - (boxH / 2f));
+
+        int conduitCount = CanvasGroups.Count(g => g.IsWireConduit) + 1;
+        var conduit = new CanvasFunctoidGroup {
+            Id = Guid.NewGuid(),
+            Name = $"Conduit {conduitCount}",
+            X = localX,
+            Y = localY,
+            Width = boxW,
+            Height = boxH,
+            IsWireConduit = true
+        };
+
+        CanvasGroups.Add(conduit);
+        if (contextTargetGroup != null && !contextTargetGroup.IsWireConduit) {
+            if (conduit.X < contextTargetGroup.X + 8f) conduit.X = contextTargetGroup.X + 8f;
+            if (conduit.Y < contextTargetGroup.Y + 24f) conduit.Y = contextTargetGroup.Y + 24f;
+            ExpandParentGroupToFit(conduit);
+        }
+        selectedCanvasGroup = conduit;
+        isCanvasDirty = true;
+        Invalidate();
+    }
+
+    private void SetGroupColorItem_Click(object? sender, EventArgs e) {
+        if (contextTargetGroup == null) return;
+        using var dialog = new ColorDialog {
+            AllowFullOpen = true,
+            FullOpen = true
+        };
+        if (!string.IsNullOrWhiteSpace(contextTargetGroup.ColorHex) &&
+            SKColor.TryParse(contextTargetGroup.ColorHex, out var existing)) {
+            dialog.Color = Color.FromArgb(existing.Red, existing.Green, existing.Blue);
+        }
+        if (dialog.ShowDialog(this.FindForm()) == DialogResult.OK) {
+            contextTargetGroup.ColorHex = $"#{dialog.Color.R:X2}{dialog.Color.G:X2}{dialog.Color.B:X2}";
+            isCanvasDirty = true;
+            Invalidate();
+        }
+    }
+
+    private void ResetGroupColorItem_Click(object? sender, EventArgs e) {
+        if (contextTargetGroup == null) return;
+        contextTargetGroup.ColorHex = null;
+        isCanvasDirty = true;
+        Invalidate();
+    }
+
+    private string? PromptSingleLineText(string title, string labelText, string initialValue) {
+        using var dialog = new Form {
+            Text = title,
+            Width = 360,
+            Height = 145,
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            StartPosition = FormStartPosition.CenterParent,
+            MinimizeBox = false,
+            MaximizeBox = false
+        };
+        var label = new Label { Text = labelText, Left = 12, Top = 12, Width = 320 };
+        var textBox = new TextBox { Text = initialValue, Left = 12, Top = 36, Width = 320 };
+        var okButton = new Button { Text = "OK", DialogResult = DialogResult.OK, Left = 176, Top = 70, Width = 75 };
+        var cancelButton = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, Left = 257, Top = 70, Width = 75 };
+        dialog.Controls.AddRange(new Control[] { label, textBox, okButton, cancelButton });
+        dialog.AcceptButton = okButton;
+        dialog.CancelButton = cancelButton;
+        return dialog.ShowDialog(this.FindForm()) == DialogResult.OK ? textBox.Text : null;
     }
 
     private void EditScriptItem_Click(object? sender, EventArgs e) {
@@ -726,47 +966,9 @@ public class SkiaMapperControl : SKControl {
                     ? contextTargetInstance.Definition.Name
                     : contextTargetInstance.GetActualMethodName()));
 
-        using var dialog = new Form {
-            Text = "Rename Functoid",
-            Width = 360,
-            Height = 145,
-            FormBorderStyle = FormBorderStyle.FixedDialog,
-            StartPosition = FormStartPosition.CenterParent,
-            MinimizeBox = false,
-            MaximizeBox = false
-        };
-        var label = new Label {
-            Text = "Functoid display name (leave empty to reset):",
-            Left = 12,
-            Top = 12,
-            Width = 320
-        };
-        var textBox = new TextBox {
-            Text = currentName,
-            Left = 12,
-            Top = 36,
-            Width = 320
-        };
-        var okButton = new Button {
-            Text = "OK",
-            DialogResult = DialogResult.OK,
-            Left = 176,
-            Top = 70,
-            Width = 75
-        };
-        var cancelButton = new Button {
-            Text = "Cancel",
-            DialogResult = DialogResult.Cancel,
-            Left = 257,
-            Top = 70,
-            Width = 75
-        };
-        dialog.Controls.AddRange(new Control[] { label, textBox, okButton, cancelButton });
-        dialog.AcceptButton = okButton;
-        dialog.CancelButton = cancelButton;
-
-        if (dialog.ShowDialog(this.FindForm()) == DialogResult.OK) {
-            string trimmed = textBox.Text.Trim();
+        string? updated = PromptSingleLineText("Rename Functoid", "Functoid display name (leave empty to reset):", currentName);
+        if (updated != null) {
+            string trimmed = updated.Trim();
             contextTargetInstance.CustomDisplayName = string.IsNullOrEmpty(trimmed) ? null : trimmed;
             isCanvasDirty = true;
             Invalidate();
@@ -820,7 +1022,7 @@ public class SkiaMapperControl : SKControl {
     private float GetFunctoidInputSlotY(FunctoidInstance instance, int slotIndex) {
         int totalSlots = GetFunctoidInputCount(instance);
         float slotHeight = instance.Height / totalSlots;
-        return instance.Y + (slotIndex * slotHeight) + (slotHeight / 2f);
+        return (instance.Y + canvasScrollY) + (slotIndex * slotHeight) + (slotHeight / 2f);
     }
 
     #region Paint and Render methods
@@ -845,7 +1047,45 @@ public class SkiaMapperControl : SKControl {
         // 1. Render Middle Panel Workspace Canvas
         bgPaint.Color = new SKColor(245, 247, 250);
         canvas.DrawRect(centerLeft, 0, centerRight - centerLeft, h, bgPaint);
+        RenderCanvasGroups(canvas, centerLeft);
         RenderActiveGridFunctoids(canvas, centerLeft);
+
+        if (isMarkingCanvasArea) {
+            float left = Math.Min(canvasMarkStart.X, canvasMarkCurrent.X);
+            float top = Math.Min(canvasMarkStart.Y, canvasMarkCurrent.Y);
+            float right = Math.Max(canvasMarkStart.X, canvasMarkCurrent.X);
+            float bottom = Math.Max(canvasMarkStart.Y, canvasMarkCurrent.Y);
+            var marqueeRect = new SKRect(left, top, right, bottom);
+            using var marqueeFill = new SKPaint { Color = new SKColor(52, 152, 219, 40), Style = SKPaintStyle.Fill, IsAntialias = true };
+            using var marqueeStroke = new SKPaint {
+                Color = new SKColor(41, 128, 185),
+                Style = SKPaintStyle.Stroke,
+                StrokeWidth = 1.5f,
+                PathEffect = SKPathEffect.CreateDash(new[] { 5f, 3f }, 0),
+                IsAntialias = true
+            };
+            canvas.DrawRect(marqueeRect, marqueeFill);
+            canvas.DrawRect(marqueeRect, marqueeStroke);
+        }
+
+        // Middle canvas vertical scrollbar
+        float canvasContentHeight = GetCanvasContentHeight();
+        if (canvasContentHeight > h && (centerRight - centerLeft) > 20f) {
+            float scrollbarWidth = 5f;
+            float trackLeft = centerRight - scrollbarWidth - 6f;
+            float trackTop = 4f;
+            float trackHeight = h - 8f;
+            float viewRatio = (float)h / canvasContentHeight;
+            float thumbHeight = Math.Max(25f, trackHeight * viewRatio);
+            float scrollMax = canvasContentHeight - h;
+            float scrollFraction = scrollMax > 0f ? Math.Abs(canvasScrollY) / scrollMax : 0f;
+            float thumbTop = trackTop + (scrollFraction * (trackHeight - thumbHeight));
+
+            using var trackPaint = new SKPaint { Color = new SKColor(225, 230, 238), Style = SKPaintStyle.Fill, IsAntialias = true };
+            using var thumbPaint = new SKPaint { Color = new SKColor(150, 165, 185), Style = SKPaintStyle.Fill, IsAntialias = true };
+            canvas.DrawRoundRect(new SKRect(trackLeft, trackTop, trackLeft + scrollbarWidth, trackTop + trackHeight), 2.5f, 2.5f, trackPaint);
+            canvas.DrawRoundRect(new SKRect(trackLeft, thumbTop, trackLeft + scrollbarWidth, thumbTop + thumbHeight), 2.5f, 2.5f, thumbPaint);
+        }
 
         // 2. Floating Tool Palette Window is rendered by _paletteOverlay in front of all child panels
 
@@ -871,13 +1111,15 @@ public class SkiaMapperControl : SKControl {
             SKPoint targetPoint = new SKPoint(lastMousePos.X, lastMousePos.Y);
 
             if (dragSource.Type != ConnectionEndpointType.DestinationNode) {
+                bool snappedToFunctoid = false;
                 foreach (var instance in ActiveFunctoids) {
                     float absFunctoidX = centerLeft + instance.X;
-                    SKRect hitBox = new SKRect(absFunctoidX, instance.Y, absFunctoidX + instance.Width, instance.Y + instance.Height);
+                    float screenY = instance.Y + canvasScrollY;
+                    SKRect hitBox = new SKRect(absFunctoidX, screenY, absFunctoidX + instance.Width, screenY + instance.Height);
 
                     if (hitBox.Contains(lastMousePos.X, lastMousePos.Y) && lastMousePos.X <= hitBox.MidX) {
                         int maxParams = GetFunctoidInputCount(instance);
-                        float relativeY = lastMousePos.Y - instance.Y;
+                        float relativeY = lastMousePos.Y - screenY;
                         float sectorHeight = instance.Height / (maxParams > 0 ? maxParams : 1);
                         int hoveredSlotIndex = (int)(relativeY / sectorHeight);
 
@@ -885,7 +1127,18 @@ public class SkiaMapperControl : SKControl {
                         if (hoveredSlotIndex >= maxParams) hoveredSlotIndex = maxParams - 1;
 
                         targetPoint = new SKPoint(absFunctoidX, GetFunctoidInputSlotY(instance, hoveredSlotIndex));
+                        snappedToFunctoid = true;
                         break;
+                    }
+                }
+
+                if (!snappedToFunctoid) {
+                    Guid? excludeGroupId = dragSource.Type == ConnectionEndpointType.Group ? dragSource.GroupId : null;
+                    if (TryHitTestGroupInputPort(lastMousePos.X, lastMousePos.Y, excludeGroupId, out var hoverGroup, out int hoverChannelId, out bool isNewChannel) &&
+                        hoverGroup != null) {
+                        targetPoint = isNewChannel
+                            ? GetGroupNewInputPortLocation(hoverGroup)
+                            : GetGroupChannelInputPortLocation(hoverGroup, hoverChannelId);
                     }
                 }
             }
@@ -916,6 +1169,341 @@ public class SkiaMapperControl : SKControl {
         }
     }
 
+    private void RenderCanvasGroups(SKCanvas canvas, float centerLeft) {
+        if (CanvasGroups.Count == 0) return;
+
+        using var labelFont = new SKFont(SKTypeface.FromFamilyName("Segoe UI", SKFontStyleWeight.SemiBold, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright), 10.5f);
+        using var fillPaint = new SKPaint { Style = SKPaintStyle.Fill, IsAntialias = true };
+        using var headerPaint = new SKPaint { Style = SKPaintStyle.Fill, IsAntialias = true };
+        using var borderPaint = new SKPaint { Style = SKPaintStyle.Stroke, IsAntialias = true };
+        using var textPaint = new SKPaint { Color = new SKColor(35, 55, 80), IsAntialias = true };
+
+        foreach (var group in GetRenderOrderedCanvasGroups()) {
+            float absX = centerLeft + group.X;
+            float screenY = group.Y + canvasScrollY;
+            var rect = new SKRect(absX, screenY, absX + group.Width, screenY + group.Height);
+            const float groupHeaderH = 20f;
+            var headerRect = new SKRect(rect.Left, rect.Top, rect.Right, Math.Min(rect.Bottom, rect.Top + groupHeaderH));
+            bool isSelected = ReferenceEquals(group, selectedCanvasGroup);
+
+            SKColor customColor = default;
+            bool hasCustomColor = !string.IsNullOrWhiteSpace(group.ColorHex) &&
+                                  SKColor.TryParse(group.ColorHex, out customColor);
+
+            if (group.IsWireConduit) {
+                if (hasCustomColor) {
+                    byte tintR = (byte)(255 - ((255 - customColor.Red) * 0.14f));
+                    byte tintG = (byte)(255 - ((255 - customColor.Green) * 0.14f));
+                    byte tintB = (byte)(255 - ((255 - customColor.Blue) * 0.14f));
+                    fillPaint.Color = new SKColor(tintR, tintG, tintB, 228);
+                    headerPaint.Color = customColor.WithAlpha(75);
+                    borderPaint.Color = customColor.WithAlpha(210);
+                } else {
+                    fillPaint.Color = new SKColor(235, 247, 245, 228);
+                    headerPaint.Color = new SKColor(22, 160, 133, 70);
+                    borderPaint.Color = new SKColor(22, 160, 133, 210);
+                }
+            } else {
+                if (hasCustomColor) {
+                    fillPaint.Color = customColor.WithAlpha(24);
+                    headerPaint.Color = customColor.WithAlpha(55);
+                    borderPaint.Color = customColor.WithAlpha(185);
+                } else {
+                    fillPaint.Color = new SKColor(52, 152, 219, 20);
+                    headerPaint.Color = new SKColor(52, 152, 219, 45);
+                    borderPaint.Color = new SKColor(52, 152, 219, 175);
+                }
+            }
+            borderPaint.StrokeWidth = isSelected ? 2f : 1.3f;
+            using var selectedDashEffect = isSelected ? SKPathEffect.CreateDash(new[] { 4f, 3f }, 0) : null;
+            borderPaint.PathEffect = selectedDashEffect;
+
+            canvas.DrawRoundRect(rect, 5f, 5f, fillPaint);
+            canvas.Save();
+            using (var clip = new SKPath()) {
+                clip.AddRoundRect(rect, 5f, 5f);
+                canvas.ClipPath(clip);
+            }
+            canvas.DrawRect(headerRect, headerPaint);
+            canvas.Restore();
+
+            canvas.DrawRoundRect(rect, 5f, 5f, borderPaint);
+            borderPaint.PathEffect = null;
+
+            string caption = group.IsWireConduit
+                ? $"{group.Name} ({group.PassThroughChannels.Count})"
+                : $"{group.Name} ({group.FunctoidIds.Count})";
+            canvas.Save();
+            canvas.ClipRect(new SKRect(rect.Left + 4f, rect.Top, Math.Max(rect.Left + 8f, rect.Right - 22f), headerRect.Bottom));
+            canvas.DrawText(caption, rect.Left + 8f, rect.Top + 14f, SKTextAlign.Left, labelFont, textPaint);
+            canvas.Restore();
+
+            // Top-right 6-dot move handle inside the group header bar
+            var moveHandleRect = GetGroupMoveHandleRect(rect);
+            using var handleDotPaint = new SKPaint {
+                Color = new SKColor(52, 73, 94, 170),
+                Style = SKPaintStyle.Fill,
+                IsAntialias = true
+            };
+            float dotStartX = moveHandleRect.Left + 4f;
+            float dotStartY = moveHandleRect.Top + 3.5f;
+            for (int row = 0; row < 3; row++) {
+                for (int col = 0; col < 2; col++) {
+                    canvas.DrawCircle(dotStartX + (col * 5f), dotStartY + (row * 4f), 1.3f, handleDotPaint);
+                }
+            }
+
+            // Paired pass-through channel ports only on Wire Conduit boxes
+            if (group.IsWireConduit) {
+                int totalSlots = group.PassThroughChannels.Count + 1;
+                using var channelGuidePaint = new SKPaint {
+                    Color = new SKColor(52, 152, 219, 95),
+                    Style = SKPaintStyle.Stroke,
+                    StrokeWidth = 1.2f,
+                    IsAntialias = true,
+                    PathEffect = SKPathEffect.CreateDash(new[] { 4f, 4f }, 0)
+                };
+                using var portFillPaint = new SKPaint { Style = SKPaintStyle.Fill, IsAntialias = true };
+                using var portStrokePaint = new SKPaint {
+                    Color = new SKColor(41, 128, 185),
+                    Style = SKPaintStyle.Stroke,
+                    StrokeWidth = 1.4f,
+                    IsAntialias = true
+                };
+                using var addPortStrokePaint = new SKPaint {
+                    Color = new SKColor(52, 152, 219, 175),
+                    Style = SKPaintStyle.Stroke,
+                    StrokeWidth = 1.2f,
+                    IsAntialias = true,
+                    PathEffect = SKPathEffect.CreateDash(new[] { 2.5f, 2.5f }, 0)
+                };
+                using var portLabelFont = new SKFont(SKTypeface.FromFamilyName("Segoe UI", SKFontStyleWeight.Bold, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright), 8.5f);
+
+                for (int i = 0; i < group.PassThroughChannels.Count; i++) {
+                    int channelId = group.PassThroughChannels[i];
+                    float portY = GetGroupChannelPortY(group, i, totalSlots);
+                    var inPt = new SKPoint(rect.Left, portY);
+                    var outPt = new SKPoint(rect.Right, portY);
+
+                    bool hasInput = Connections.Any(c =>
+                        c.Target?.Type == ConnectionEndpointType.Group &&
+                        c.Target.GroupId == group.Id &&
+                        c.Target.GroupChannelId == channelId);
+                    bool hasOutput = Connections.Any(c =>
+                        c.Source?.Type == ConnectionEndpointType.Group &&
+                        c.Source.GroupId == group.Id &&
+                        c.Source.GroupChannelId == channelId);
+
+                    canvas.DrawLine(inPt.X + 5f, portY, outPt.X - 5f, portY, channelGuidePaint);
+
+                    portFillPaint.Color = hasInput ? new SKColor(46, 204, 113) : SKColors.White;
+                    canvas.DrawCircle(inPt, 5f, portFillPaint);
+                    canvas.DrawCircle(inPt, 5f, portStrokePaint);
+
+                    portFillPaint.Color = hasOutput ? new SKColor(46, 204, 113) : new SKColor(230, 244, 255);
+                    canvas.DrawCircle(outPt, 5f, portFillPaint);
+                    canvas.DrawCircle(outPt, 5f, portStrokePaint);
+
+                    canvas.DrawText(channelId.ToString(), rect.Left + 8f, portY + 3f, SKTextAlign.Left, portLabelFont, textPaint);
+                }
+
+                // "+" input port at bottom of left edge for adding a new pass-through channel
+                float addPortY = GetGroupChannelPortY(group, group.PassThroughChannels.Count, totalSlots);
+                var addInPt = new SKPoint(rect.Left, addPortY);
+                portFillPaint.Color = new SKColor(255, 255, 255, 220);
+                canvas.DrawCircle(addInPt, 5f, portFillPaint);
+                canvas.DrawCircle(addInPt, 5f, addPortStrokePaint);
+                canvas.DrawText("+", addInPt.X, addInPt.Y + 3f, SKTextAlign.Center, portLabelFont, textPaint);
+            }
+
+            // Bottom-right resize grip
+            using var gripPaint = new SKPaint {
+                Color = borderPaint.Color,
+                Style = SKPaintStyle.Stroke,
+                StrokeWidth = 1.2f,
+                IsAntialias = true
+            };
+            canvas.DrawLine(rect.Right - 9f, rect.Bottom - 3f, rect.Right - 3f, rect.Bottom - 9f, gripPaint);
+            canvas.DrawLine(rect.Right - 5f, rect.Bottom - 3f, rect.Right - 3f, rect.Bottom - 5f, gripPaint);
+        }
+    }
+
+    internal CanvasFunctoidGroup? CreateCanvasGroupFromRect(SKRect canvasRect) {
+        if (canvasRect.Width < 20f || canvasRect.Height < 20f) return null;
+
+        var memberIds = new List<Guid>();
+        foreach (var f in ActiveFunctoids) {
+            var fRect = new SKRect(f.X, f.Y, f.X + f.Width, f.Y + f.Height);
+            if (fRect.IntersectsWith(canvasRect)) {
+                memberIds.Add(f.Id);
+            }
+        }
+
+        // Expand slightly if needed so all grouped functoids sit comfortably inside the group frame
+        float minX = canvasRect.Left;
+        float minY = canvasRect.Top;
+        float maxX = canvasRect.Right;
+        float maxY = canvasRect.Bottom;
+        foreach (var f in ActiveFunctoids.Where(x => memberIds.Contains(x.Id))) {
+            minX = Math.Min(minX, f.X - 10f);
+            minY = Math.Min(minY, f.Y - 26f);
+            maxX = Math.Max(maxX, f.X + f.Width + 10f);
+            maxY = Math.Max(maxY, f.Y + f.Height + 10f);
+        }
+
+        var group = new CanvasFunctoidGroup {
+            Id = Guid.NewGuid(),
+            Name = $"Group {CanvasGroups.Count + 1}",
+            X = Math.Max(0f, minX),
+            Y = Math.Max(0f, minY),
+            Width = Math.Max(40f, maxX - Math.Max(0f, minX)),
+            Height = Math.Max(40f, maxY - Math.Max(0f, minY)),
+            FunctoidIds = memberIds
+        };
+
+        CanvasGroups.Add(group);
+        selectedCanvasGroup = group;
+        isCanvasDirty = true;
+        return group;
+    }
+
+    internal void MoveCanvasGroup(CanvasFunctoidGroup group, float dx, float dy) {
+        float centerWidth = Math.Max(group.Width, (Width - rightTreeWidth) - leftTreeWidth);
+        float minX = 0f;
+        float maxX = Math.Max(0f, centerWidth - group.Width);
+        float minY = 0f;
+        float maxY = float.MaxValue;
+
+        var parent = FindEnclosingParentGroup(group);
+        if (parent != null &&
+            parent.Width >= group.Width + 8f &&
+            parent.Height >= group.Height + 26f) {
+            minX = parent.X + 4f;
+            maxX = Math.Max(minX, parent.X + parent.Width - group.Width - 4f);
+            minY = parent.Y + 22f;
+            maxY = Math.Max(minY, parent.Y + parent.Height - group.Height - 4f);
+        }
+
+        float clampedX = Math.Clamp(group.X + dx, minX, maxX);
+        float clampedY = Math.Clamp(group.Y + dy, minY, maxY);
+        float actualDx = clampedX - group.X;
+        float actualDy = clampedY - group.Y;
+
+        var childGroups = GetEnclosedChildGroups(group);
+        var movedFunctoidIds = group.FunctoidIds.ToHashSet();
+        foreach (var child in childGroups) {
+            foreach (var fid in child.FunctoidIds) {
+                movedFunctoidIds.Add(fid);
+            }
+        }
+
+        group.X = clampedX;
+        group.Y = clampedY;
+
+        foreach (var child in childGroups) {
+            child.X = Math.Max(0f, child.X + actualDx);
+            child.Y = Math.Max(0f, child.Y + actualDy);
+        }
+
+        foreach (var f in ActiveFunctoids) {
+            if (movedFunctoidIds.Contains(f.Id)) {
+                f.X = Math.Max(0f, f.X + actualDx);
+                f.Y = Math.Max(0f, f.Y + actualDy);
+            }
+        }
+    }
+
+    internal void SyncFunctoidGroupMembership(FunctoidInstance instance) {
+        if (instance == null || CanvasGroups.Count == 0) return;
+
+        float centerX = instance.X + (instance.Width / 2f);
+        float centerY = instance.Y + (instance.Height / 2f);
+
+        CanvasFunctoidGroup? targetGroup = null;
+        foreach (var g in GetHitTestOrderedCanvasGroups()) {
+            if (g.IsWireConduit) continue;
+            if (centerX >= g.X && centerX <= g.X + g.Width &&
+                centerY >= g.Y && centerY <= g.Y + g.Height) {
+                targetGroup = g;
+                break;
+            }
+        }
+
+        bool changed = false;
+        foreach (var g in CanvasGroups) {
+            if (ReferenceEquals(g, targetGroup)) {
+                if (!g.FunctoidIds.Contains(instance.Id)) {
+                    g.FunctoidIds.Add(instance.Id);
+                    changed = true;
+                }
+            } else if (g.FunctoidIds.Remove(instance.Id)) {
+                changed = true;
+            }
+        }
+
+        if (changed) {
+            isCanvasDirty = true;
+        }
+    }
+
+    internal void ResizeCanvasGroup(CanvasFunctoidGroup group, float newX, float newY, float newWidth, float newHeight) {
+        const float minW = 60f;
+        const float minH = 40f;
+        float centerWidth = Math.Max(minW, (Width - rightTreeWidth) - leftTreeWidth);
+
+        float clampedX = Math.Clamp(newX, 0f, Math.Max(0f, centerWidth - minW));
+        float clampedY = Math.Max(0f, newY);
+        float clampedW = Math.Clamp(newWidth, minW, Math.Max(minW, centerWidth - clampedX));
+        float clampedH = Math.Max(minH, newHeight);
+
+        group.X = clampedX;
+        group.Y = clampedY;
+        group.Width = clampedW;
+        group.Height = clampedH;
+
+        foreach (var f in ActiveFunctoids) {
+            SyncFunctoidGroupMembership(f);
+        }
+        isCanvasDirty = true;
+    }
+
+    private static GroupResizeEdges HitTestGroupResizeEdges(SKRect rect, float mouseX, float mouseY) {
+        const float borderTol = 6f;
+        if (mouseX < rect.Left - borderTol || mouseX > rect.Right + borderTol ||
+            mouseY < rect.Top - borderTol || mouseY > rect.Bottom + borderTol) {
+            return GroupResizeEdges.None;
+        }
+
+        // Larger hit zone on bottom-right corner grip
+        if (mouseX >= rect.Right - 12f && mouseX <= rect.Right + borderTol &&
+            mouseY >= rect.Bottom - 12f && mouseY <= rect.Bottom + borderTol) {
+            return GroupResizeEdges.Right | GroupResizeEdges.Bottom;
+        }
+
+        var edges = GroupResizeEdges.None;
+        if (Math.Abs(mouseX - rect.Left) <= borderTol) edges |= GroupResizeEdges.Left;
+        else if (Math.Abs(mouseX - rect.Right) <= borderTol) edges |= GroupResizeEdges.Right;
+
+        if (Math.Abs(mouseY - rect.Top) <= borderTol) edges |= GroupResizeEdges.Top;
+        else if (Math.Abs(mouseY - rect.Bottom) <= borderTol) edges |= GroupResizeEdges.Bottom;
+
+        return edges;
+    }
+
+    private static Cursor GetResizeCursor(GroupResizeEdges edges) {
+        return edges switch {
+            GroupResizeEdges.Left | GroupResizeEdges.Top => Cursors.SizeNWSE,
+            GroupResizeEdges.Right | GroupResizeEdges.Bottom => Cursors.SizeNWSE,
+            GroupResizeEdges.Right | GroupResizeEdges.Top => Cursors.SizeNESW,
+            GroupResizeEdges.Left | GroupResizeEdges.Bottom => Cursors.SizeNESW,
+            GroupResizeEdges.Left => Cursors.SizeWE,
+            GroupResizeEdges.Right => Cursors.SizeWE,
+            GroupResizeEdges.Top => Cursors.SizeNS,
+            GroupResizeEdges.Bottom => Cursors.SizeNS,
+            _ => Cursors.Default
+        };
+    }
+
     private void RenderActiveGridFunctoids(SKCanvas canvas, float centerLeft) {
         using var gFont = new SKFont(SKTypeface.Default);
         using var boxPaint = new SKPaint { Style = SKPaintStyle.Fill, IsAntialias = true };
@@ -929,7 +1517,8 @@ public class SkiaMapperControl : SKControl {
 
         foreach (var instance in ActiveFunctoids) {
             float absX = centerLeft + instance.X;
-            SKRect rect = new(absX, instance.Y, absX + instance.Width, instance.Y + instance.Height);
+            float screenY = instance.Y + canvasScrollY;
+            SKRect rect = new(absX, screenY, absX + instance.Width, screenY + instance.Height);
 
             SKColor catColor = GetFunctoidCategoryColor(instance);
             boxPaint.Color = catColor.WithAlpha(35);
@@ -976,8 +1565,8 @@ public class SkiaMapperControl : SKControl {
                 canvas.DrawCircle(absX, portY, 3.5f, portBorder);
             }
 
-            canvas.DrawCircle(absX + instance.Width, instance.Y + (instance.Height / 2f), 3.5f, portPaint);
-            canvas.DrawCircle(absX + instance.Width, instance.Y + (instance.Height / 2f), 3.5f, portBorder);
+            canvas.DrawCircle(absX + instance.Width, screenY + (instance.Height / 2f), 3.5f, portPaint);
+            canvas.DrawCircle(absX + instance.Width, screenY + (instance.Height / 2f), 3.5f, portBorder);
         }
     }
 
@@ -1291,7 +1880,7 @@ public class SkiaMapperControl : SKControl {
         return systemColor.IsKnownColor ? new SKColor(systemColor.R, systemColor.G, systemColor.B, systemColor.A) : new SKColor(220, 225, 230);
     }
 
-    private MappingConnection? FindConnectionAtPosition(float mouseX, float mouseY, float maxDistance = 12f) {
+    internal MappingConnection? FindConnectionAtPosition(float mouseX, float mouseY, float maxDistance = 12f) {
         if (Connections == null) return null;
 
         foreach (var conn in Connections) {
@@ -1347,13 +1936,99 @@ public class SkiaMapperControl : SKControl {
                     return;
                 }
 
-                // Canvas Functoids Intercept
-                if (e.X > centerLeft && e.X < centerRight) {
-                    if (ProcessLeftClickCanvasFunctoids(e, centerLeft)) return;
-                }
-
-                // UI Layout Splitters Intercept
+                // UI Layout Splitters Intercept (must run before center canvas / marquee hit-testing)
                 if (ProcessLeftClickLayoutSplitters(e, centerLeft, centerRight)) return;
+
+                // Canvas Scrollbar & Functoids Intercept
+                if (e.X > centerLeft && e.X < centerRight) {
+                    float canvasContentHeight = GetCanvasContentHeight();
+                    if (canvasContentHeight > Height && e.X >= centerRight - 14f && e.X <= centerRight - 3f) {
+                        isDraggingCanvasScrollbar = true;
+                        canvasScrollbarDragStartY = e.Y;
+                        canvasScrollbarDragStartScrollY = canvasScrollY;
+                        Capture = true;
+                        return;
+                    }
+                    if (ProcessLeftClickCanvasFunctoids(e, centerLeft)) return;
+
+                    // Check group right output ports first so dragging a wire out takes priority
+                    if (TryHitTestGroupOutputPort(e.X, e.Y, out var outGroup, out int outChannelId) && outGroup != null) {
+                        selectedCanvasGroup = outGroup;
+                        selectedCanvasInstance = null;
+                        SetSelectedConnection(null);
+                        dragSource = new ConnectionEndpoint {
+                            Type = ConnectionEndpointType.Group,
+                            GroupId = outGroup.Id,
+                            GroupChannelId = outChannelId,
+                            NodePath = string.Empty,
+                            InputIndex = 0
+                        };
+                        currentDragPoint = e.Location;
+                        Capture = true;
+                        Invalidate();
+                        return;
+                    }
+
+                    // Check top-right group move handle first (prioritized over resize corner & wires)
+                    foreach (var group in GetHitTestOrderedCanvasGroups()) {
+                        var groupRect = new SKRect(centerLeft + group.X, group.Y + canvasScrollY, centerLeft + group.X + group.Width, group.Y + canvasScrollY + group.Height);
+                        if (GetGroupMoveHandleRect(groupRect).Contains(e.X, e.Y)) {
+                            BeginDraggingCanvasGroup(group, e.Location);
+                            return;
+                        }
+                    }
+
+                    // Check group resize edges next so border handles stay responsive
+                    foreach (var group in GetHitTestOrderedCanvasGroups()) {
+                        var groupRect = new SKRect(centerLeft + group.X, group.Y + canvasScrollY, centerLeft + group.X + group.Width, group.Y + canvasScrollY + group.Height);
+                        var resizeEdges = HitTestGroupResizeEdges(groupRect, e.X, e.Y);
+                        if (resizeEdges != GroupResizeEdges.None) {
+                            selectedCanvasGroup = group;
+                            selectedCanvasInstance = null;
+                            SetSelectedConnection(null);
+                            resizingCanvasGroup = group;
+                            activeGroupResizeEdges = resizeEdges;
+                            groupDragStartMouse = new PointF(e.X, e.Y);
+                            groupDragStartX = group.X;
+                            groupDragStartY = group.Y;
+                            groupResizeStartWidth = group.Width;
+                            groupResizeStartHeight = group.Height;
+                            Capture = true;
+                            Invalidate();
+                            return;
+                        }
+                    }
+
+                    // Allow selecting wires that pass through or inside a group box
+                    var hitWire = FindConnectionAtPosition(e.X, e.Y);
+                    if (hitWire != null) {
+                        selectedCanvasGroup = null;
+                        SetSelectedConnection(hitWire);
+                        return;
+                    }
+
+                    // Check if user clicked inside an existing group box (move group; hold Ctrl to marquee-draw a nested group)
+                    if ((ModifierKeys & Keys.Control) == 0) {
+                        foreach (var group in GetHitTestOrderedCanvasGroups()) {
+                            var groupRect = new SKRect(centerLeft + group.X, group.Y + canvasScrollY, centerLeft + group.X + group.Width, group.Y + canvasScrollY + group.Height);
+                            if (groupRect.Contains(e.X, e.Y)) {
+                                BeginDraggingCanvasGroup(group, e.Location);
+                                return;
+                            }
+                        }
+                    }
+
+                    // Begin marquee area marking on empty canvas
+                    selectedCanvasGroup = null;
+                    selectedCanvasInstance = null;
+                    SetSelectedConnection(null);
+                    isMarkingCanvasArea = true;
+                    canvasMarkStart = new PointF(e.X, e.Y);
+                    canvasMarkCurrent = new PointF(e.X, e.Y);
+                    Capture = true;
+                    Invalidate();
+                    return;
+                }
 
                 // Canvas Wire Selection Intercept
                 ProcessLeftClickWireSelection(e);
@@ -1364,6 +2039,30 @@ public class SkiaMapperControl : SKControl {
 
                 if (e.X > centerLeft && e.X < centerRight) {
                     if (ProcessRightClickCanvasFunctoids(e, centerLeft)) return;
+
+                    if (FindConnectionAtPosition(e.X, e.Y) != null) {
+                        selectedCanvasGroup = null;
+                        ProcessRightClickWireSelection(e);
+                        return;
+                    }
+
+                    foreach (var group in GetHitTestOrderedCanvasGroups()) {
+                        var groupRect = new SKRect(centerLeft + group.X, group.Y + canvasScrollY, centerLeft + group.X + group.Width, group.Y + canvasScrollY + group.Height);
+                        if (groupRect.Contains(e.X, e.Y)) {
+                            contextTargetGroup = group;
+                            selectedCanvasGroup = group;
+                            canvasContextClickPoint = e.Location;
+                            addWireConduitInGroupItem.Visible = !group.IsWireConduit;
+                            resetGroupColorItem.Visible = !string.IsNullOrWhiteSpace(group.ColorHex);
+                            Invalidate();
+                            groupContextMenu.Show(this, e.Location);
+                            return;
+                        }
+                    }
+
+                    canvasContextClickPoint = e.Location;
+                    canvasContextMenu.Show(this, e.Location);
+                    return;
                 }
 
                 ProcessRightClickWireSelection(e);
@@ -1401,10 +2100,11 @@ public class SkiaMapperControl : SKControl {
                         toolboxHelpRect,
                         "Mapping Canvas & Toolbox",
                         "Drag functoids from this toolbox onto the center canvas to transform, format, or combine values between Source and Destination.\r\n\r\n" +
-                        "• Double-click or right-click any canvas functoid to view or edit its C# script; changes apply immediately to the current XSLT.\r\n" +
-                        "• Customize the toolbox by editing BuiltInFunctoids.xml to add or modify functoid definitions.\r\n" +
-                        "• Use Save / Load to export or reopen mapping projects, and Execute to compile the XSLT and preview the output.\r\n"+
-                        "• Click on field label to swap placement edge"
+                        "• Right-click any canvas functoid to configure its C# script, rename, duplicate, or delete it.\r\n" +
+                        "• Drag on empty canvas space to mark an area and group functoids; drag a group box to move grouped functoids together, or right-click it to rename/ungroup/delete.\r\n" +
+                        "• Scroll the middle canvas using the mouse wheel over empty space or by dragging its right-edge scrollbar.\r\n" +
+                        "• Click any wire to highlight its connected source field/table in the PDF document.\r\n" +
+                        "• Customize the toolbox in BuiltInFunctoids.xml, and use Save / Load / Execute to manage and run XSLT maps."
                         );
                     return;
 
@@ -1499,7 +2199,8 @@ public class SkiaMapperControl : SKControl {
         for (int i = ActiveFunctoids.Count - 1; i >= 0; i--) {
             var instance = ActiveFunctoids[i];
             float absoluteX = centerLeft + instance.X;
-            SKRect itemRect = new(absoluteX, instance.Y, absoluteX + instance.Width, instance.Y + instance.Height);
+            float screenY = instance.Y + canvasScrollY;
+            SKRect itemRect = new(absoluteX, screenY, absoluteX + instance.Width, screenY + instance.Height);
 
             if (itemRect.Contains(e.X, e.Y)) {
                 if (e.X > itemRect.MidX) {
@@ -1510,7 +2211,7 @@ public class SkiaMapperControl : SKControl {
                     currentDragPoint = new PointF(itemRect.Right, itemRect.MidY);
                 } else {
                     draggingCanvasInstance = instance;
-                    canvasInstanceDragOffset = new PointF(e.X - absoluteX, e.Y - instance.Y);
+                    canvasInstanceDragOffset = new PointF(e.X - absoluteX, e.Y - screenY);
                 }
                 Capture = true;
                 Invalidate();
@@ -1545,7 +2246,8 @@ public class SkiaMapperControl : SKControl {
         for (int i = ActiveFunctoids.Count - 1; i >= 0; i--) {
             var instance = ActiveFunctoids[i];
             float absoluteX = centerLeft + instance.X;
-            SKRect itemRect = new(absoluteX, instance.Y, absoluteX + instance.Width, instance.Y + instance.Height);
+            float screenY = instance.Y + canvasScrollY;
+            SKRect itemRect = new(absoluteX, screenY, absoluteX + instance.Width, screenY + instance.Height);
 
             if (itemRect.Contains(e.X, e.Y)) {
                 contextTargetInstance = instance;
@@ -1579,6 +2281,17 @@ public class SkiaMapperControl : SKControl {
                 e.Handled = true;
                 return;
             }
+
+            if (selectedCanvasGroup != null) {
+                RemoveGroupConnections(selectedCanvasGroup.Id);
+                CanvasGroups.Remove(selectedCanvasGroup);
+                if (ReferenceEquals(contextTargetGroup, selectedCanvasGroup)) contextTargetGroup = null;
+                selectedCanvasGroup = null;
+                isCanvasDirty = true;
+                Invalidate();
+                e.Handled = true;
+                return;
+            }
         }
     }
 
@@ -1587,16 +2300,118 @@ public class SkiaMapperControl : SKControl {
         float centerLeft = leftTreeWidth;
         float centerRight = Width - rightTreeWidth;
 
+        if (resizingCanvasGroup != null) {
+            const float minW = 60f;
+            const float minH = 40f;
+            float dx = e.X - groupDragStartMouse.X;
+            float dy = e.Y - groupDragStartMouse.Y;
+            float centerWidth = Math.Max(minW, centerRight - centerLeft);
+
+            float newX = groupDragStartX;
+            float newY = groupDragStartY;
+            float newW = groupResizeStartWidth;
+            float newH = groupResizeStartHeight;
+
+            if ((activeGroupResizeEdges & GroupResizeEdges.Left) != 0) {
+                float rightEdge = groupDragStartX + groupResizeStartWidth;
+                newX = Math.Clamp(groupDragStartX + dx, 0f, rightEdge - minW);
+                newW = rightEdge - newX;
+            } else if ((activeGroupResizeEdges & GroupResizeEdges.Right) != 0) {
+                newW = Math.Clamp(groupResizeStartWidth + dx, minW, Math.Max(minW, centerWidth - groupDragStartX));
+            }
+
+            if ((activeGroupResizeEdges & GroupResizeEdges.Top) != 0) {
+                float bottomEdge = groupDragStartY + groupResizeStartHeight;
+                newY = Math.Clamp(groupDragStartY + dy, 0f, bottomEdge - minH);
+                newH = bottomEdge - newY;
+            } else if ((activeGroupResizeEdges & GroupResizeEdges.Bottom) != 0) {
+                newH = Math.Max(minH, groupResizeStartHeight + dy);
+            }
+
+            resizingCanvasGroup.X = newX;
+            resizingCanvasGroup.Y = newY;
+            resizingCanvasGroup.Width = newW;
+            resizingCanvasGroup.Height = newH;
+            isCanvasDirty = true;
+            Invalidate();
+            return;
+        }
+
+        if (draggingCanvasGroup != null) {
+            float dx = e.X - groupDragStartMouse.X;
+            float dy = e.Y - groupDragStartMouse.Y;
+            float maxCanvasWidth = Math.Max(draggingCanvasGroup.Width, centerRight - centerLeft);
+            float minX = 0f;
+            float maxX = Math.Max(0f, maxCanvasWidth - draggingCanvasGroup.Width);
+            float minY = 0f;
+            float maxY = float.MaxValue;
+
+            if (draggingParentGroup != null &&
+                (ModifierKeys & Keys.Alt) == 0 &&
+                draggingParentGroup.Width >= draggingCanvasGroup.Width + 8f &&
+                draggingParentGroup.Height >= draggingCanvasGroup.Height + 26f) {
+                minX = draggingParentGroup.X + 4f;
+                maxX = Math.Max(minX, draggingParentGroup.X + draggingParentGroup.Width - draggingCanvasGroup.Width - 4f);
+                minY = draggingParentGroup.Y + 22f;
+                maxY = Math.Max(minY, draggingParentGroup.Y + draggingParentGroup.Height - draggingCanvasGroup.Height - 4f);
+            }
+
+            float newGroupX = Math.Clamp(groupDragStartX + dx, minX, maxX);
+            float newGroupY = Math.Clamp(groupDragStartY + dy, minY, maxY);
+            float actualDx = newGroupX - groupDragStartX;
+            float actualDy = newGroupY - groupDragStartY;
+
+            draggingCanvasGroup.X = newGroupX;
+            draggingCanvasGroup.Y = newGroupY;
+            foreach (var f in ActiveFunctoids) {
+                if (groupMemberStartPositions.TryGetValue(f.Id, out PointF startPos)) {
+                    f.X = Math.Max(0f, startPos.X + actualDx);
+                    f.Y = Math.Max(0f, startPos.Y + actualDy);
+                }
+            }
+            foreach (var conduit in CanvasGroups) {
+                if (groupConduitStartPositions.TryGetValue(conduit.Id, out PointF startPos)) {
+                    conduit.X = Math.Max(0f, startPos.X + actualDx);
+                    conduit.Y = Math.Max(0f, startPos.Y + actualDy);
+                }
+            }
+            isCanvasDirty = true;
+            Invalidate();
+            return;
+        }
+
+        if (isMarkingCanvasArea) {
+            float clampedX = Math.Clamp(e.X, centerLeft, centerRight);
+            float clampedY = Math.Max(0f, e.Y);
+            canvasMarkCurrent = new PointF(clampedX, clampedY);
+            Invalidate();
+            return;
+        }
+
+        if (isDraggingCanvasScrollbar) {
+            float updatedScrollY = ComputeDragScrollY(
+                canvasScrollY,
+                canvasScrollbarDragStartScrollY,
+                canvasScrollbarDragStartY,
+                e.Y,
+                Math.Max(1f, Height - 8f),
+                GetCanvasContentHeight());
+            if (updatedScrollY != canvasScrollY) {
+                canvasScrollY = updatedScrollY;
+                Invalidate();
+            }
+            return;
+        }
+
         if (draggingCanvasInstance != null) {
             float proposedCanvasX = (e.X - centerLeft) - canvasInstanceDragOffset.X;
-            float proposedCanvasY = e.Y - canvasInstanceDragOffset.Y;
+            float proposedCanvasY = (e.Y - canvasScrollY) - canvasInstanceDragOffset.Y;
 
             float maxCanvasWidth = centerRight - centerLeft;
             if (proposedCanvasX < 0) proposedCanvasX = 0;
             if (proposedCanvasX + draggingCanvasInstance.Width > maxCanvasWidth) proposedCanvasX = maxCanvasWidth - draggingCanvasInstance.Width;
 
             if (proposedCanvasY < 0) proposedCanvasY = 0;
-            if (proposedCanvasY + draggingCanvasInstance.Height > Height) proposedCanvasY = Height - draggingCanvasInstance.Height;
 
             draggingCanvasInstance.X = proposedCanvasX;
             draggingCanvasInstance.Y = proposedCanvasY;
@@ -1673,6 +2488,21 @@ public class SkiaMapperControl : SKControl {
             }
         } else if (Math.Abs(e.X - leftTreeWidth) < SplitterWidth || Math.Abs(e.X - (Width - rightTreeWidth)) < SplitterWidth) {
             Cursor = Cursors.VSplit;
+        } else if (e.X > centerLeft && e.X < centerRight) {
+            Cursor hoverCursor = Cursors.Default;
+            foreach (var group in GetHitTestOrderedCanvasGroups()) {
+                var groupRect = new SKRect(centerLeft + group.X, group.Y + canvasScrollY, centerLeft + group.X + group.Width, group.Y + canvasScrollY + group.Height);
+                if (GetGroupMoveHandleRect(groupRect).Contains(e.X, e.Y)) {
+                    hoverCursor = Cursors.SizeAll;
+                    break;
+                }
+                var edges = HitTestGroupResizeEdges(groupRect, e.X, e.Y);
+                if (edges != GroupResizeEdges.None) {
+                    hoverCursor = GetResizeCursor(edges);
+                    break;
+                }
+            }
+            Cursor = hoverCursor;
         } else {
             Cursor = Cursors.Default;
         }
@@ -1685,12 +2515,11 @@ public class SkiaMapperControl : SKControl {
         if (draggingPaletteFunctoid != null) {
             if (e.X > centerLeft && e.X < centerRight) {
                 float localX = (e.X - centerLeft) - paletteItemDragOffset.X;
-                float localY = e.Y - paletteItemDragOffset.Y;
+                float localY = (e.Y - canvasScrollY) - paletteItemDragOffset.Y;
 
                 if (localX < 0) localX = 0;
                 if (localX + 110f > (centerRight - centerLeft)) localX = (centerRight - centerLeft) - 110f;
                 if (localY < 0) localY = 0;
-                if (localY + 36f > Height) localY = Height - 36f;
 
                 string defaultMethodName = ExtractMethodNameFromTemplate(
                     draggingPaletteFunctoid.ScriptTemplate,
@@ -1714,6 +2543,7 @@ public class SkiaMapperControl : SKControl {
                 };
 
                 ActiveFunctoids.Add(newInstance);
+                SyncFunctoidGroupMembership(newInstance);
             }
 
             draggingPaletteFunctoid = null;
@@ -1739,12 +2569,13 @@ public class SkiaMapperControl : SKControl {
             } else if (e.X > centerLeft && e.X < centerRight) {
                 foreach (var instance in ActiveFunctoids) {
                     float absoluteX = centerLeft + instance.X;
-                    SKRect itemRect = new(absoluteX, instance.Y, absoluteX + instance.Width, instance.Y + instance.Height);
+                    float screenY = instance.Y + canvasScrollY;
+                    SKRect itemRect = new(absoluteX, screenY, absoluteX + instance.Width, screenY + instance.Height);
 
                     if (itemRect.Contains(e.X, e.Y) && e.X <= itemRect.MidX) {
                         int maxParams = GetFunctoidInputCount(instance);
                         int safeMaxParams = maxParams > 0 ? maxParams : 1;
-                        float relativeY = e.Y - instance.Y;
+                        float relativeY = e.Y - screenY;
                         float sectorHeight = instance.Height / safeMaxParams;
                         int calculatedSlotIndex = (int)(relativeY / sectorHeight);
 
@@ -1760,12 +2591,42 @@ public class SkiaMapperControl : SKControl {
                         break;
                     }
                 }
+
+                if (dragTarget == null && dragSource.Type != ConnectionEndpointType.DestinationNode) {
+                    Guid? excludeGroupId = dragSource.Type == ConnectionEndpointType.Group ? dragSource.GroupId : null;
+                    if (TryHitTestGroupInputPort(e.X, e.Y, excludeGroupId, out var targetGroup, out int channelId, out bool isNewChannel) &&
+                        targetGroup != null) {
+                        if (isNewChannel) {
+                            channelId = targetGroup.PassThroughChannels.Count == 0
+                                ? 1
+                                : targetGroup.PassThroughChannels.Max() + 1;
+                            targetGroup.PassThroughChannels.Add(channelId);
+                            if (targetGroup.IsWireConduit) {
+                                float minRequiredHeight = 30f + ((targetGroup.PassThroughChannels.Count + 1) * 18f);
+                                if (targetGroup.Height < minRequiredHeight) {
+                                    targetGroup.Height = minRequiredHeight;
+                                    ExpandParentGroupToFit(targetGroup);
+                                }
+                            }
+                        }
+                        dragTarget = new ConnectionEndpoint {
+                            Type = ConnectionEndpointType.Group,
+                            GroupId = targetGroup.Id,
+                            GroupChannelId = channelId,
+                            NodePath = string.Empty,
+                            InputIndex = 0
+                        };
+                    }
+                }
             }
 
             if (dragTarget != null) {
-                bool isSelfLoop = dragSource.Type == ConnectionEndpointType.Functoid &&
-                                dragTarget.Type == ConnectionEndpointType.Functoid &&
-                                dragSource.FunctoidInstanceId == dragTarget.FunctoidInstanceId;
+                bool isSelfLoop = (dragSource.Type == ConnectionEndpointType.Functoid &&
+                                   dragTarget.Type == ConnectionEndpointType.Functoid &&
+                                   dragSource.FunctoidInstanceId == dragTarget.FunctoidInstanceId) ||
+                                  (dragSource.Type == ConnectionEndpointType.Group &&
+                                   dragTarget.Type == ConnectionEndpointType.Group &&
+                                   dragSource.GroupId == dragTarget.GroupId);
 
                 if (!isSelfLoop) {
                     if (this.Connections != null) {
@@ -1774,7 +2635,9 @@ public class SkiaMapperControl : SKControl {
                             c.Target.Type == dragTarget.Type &&
                             (dragTarget.Type == ConnectionEndpointType.Functoid
                                 ? (c.Target.FunctoidInstanceId == dragTarget.FunctoidInstanceId && c.Target.InputIndex == dragTarget.InputIndex)
-                                : (c.Target.NodePath == dragTarget.NodePath))
+                                : dragTarget.Type == ConnectionEndpointType.Group
+                                    ? (c.Target.GroupId == dragTarget.GroupId && c.Target.GroupChannelId == dragTarget.GroupChannelId)
+                                    : (c.Target.NodePath == dragTarget.NodePath))
                         );
 
                         if (duplicateWire != null) {
@@ -1801,9 +2664,50 @@ public class SkiaMapperControl : SKControl {
             Invalidate();
         }
 
-        draggingCanvasInstance = null;
+        if (isMarkingCanvasArea) {
+            float left = Math.Min(canvasMarkStart.X, canvasMarkCurrent.X) - centerLeft;
+            float top = Math.Min(canvasMarkStart.Y, canvasMarkCurrent.Y) - canvasScrollY;
+            float right = Math.Max(canvasMarkStart.X, canvasMarkCurrent.X) - centerLeft;
+            float bottom = Math.Max(canvasMarkStart.Y, canvasMarkCurrent.Y) - canvasScrollY;
+            CreateCanvasGroupFromRect(new SKRect(left, top, right, bottom));
+            isMarkingCanvasArea = false;
+            Capture = false;
+            Invalidate();
+            return;
+        }
+
+        if (resizingCanvasGroup != null) {
+            foreach (var f in ActiveFunctoids) {
+                SyncFunctoidGroupMembership(f);
+            }
+            resizingCanvasGroup = null;
+            activeGroupResizeEdges = GroupResizeEdges.None;
+            Capture = false;
+            Invalidate();
+            return;
+        }
+
+        if (draggingCanvasGroup != null) {
+            draggingCanvasGroup = null;
+            draggingParentGroup = null;
+            groupMemberStartPositions.Clear();
+            groupConduitStartPositions.Clear();
+            Capture = false;
+            Invalidate();
+            return;
+        }
+
+        if (draggingCanvasInstance != null) {
+            SyncFunctoidGroupMembership(draggingCanvasInstance);
+            draggingCanvasInstance = null;
+            Capture = false;
+            Invalidate();
+            return;
+        }
+
         isDraggingPalette = false;
         isDraggingToolboxScrollbar = false;
+        isDraggingCanvasScrollbar = false;
         isResizingLeft = false;
         isResizingRight = false;
     }
@@ -1983,8 +2887,15 @@ public class SkiaMapperControl : SKControl {
             var instance = ActiveFunctoids.FirstOrDefault(f => f.Id == source.FunctoidInstanceId.Value);
             if (instance != null) {
                 float absoluteX = leftTreeWidth + instance.X + instance.Width;
-                float absoluteY = instance.Y + (instance.Height / 2f);
+                float absoluteY = instance.Y + canvasScrollY + (instance.Height / 2f);
                 return new SKPoint(absoluteX, absoluteY);
+            }
+        }
+
+        if (source.Type == ConnectionEndpointType.Group && source.GroupId.HasValue) {
+            var group = CanvasGroups.FirstOrDefault(g => g.Id == source.GroupId.Value);
+            if (group != null) {
+                return GetGroupChannelOutputPortLocation(group, source.GroupChannelId);
             }
         }
 
@@ -2013,7 +2924,257 @@ public class SkiaMapperControl : SKControl {
                 return new SKPoint(absoluteX, absoluteY);
             }
         }
+
+        if (target.Type == ConnectionEndpointType.Group && target.GroupId.HasValue) {
+            var group = CanvasGroups.FirstOrDefault(g => g.Id == target.GroupId.Value);
+            if (group != null) {
+                return GetGroupChannelInputPortLocation(group, target.GroupChannelId);
+            }
+        }
         return SKPoint.Empty;
+    }
+
+    private float GetGroupChannelPortY(CanvasFunctoidGroup group, int slotIndex, int totalSlots) {
+        float bodyTop = group.Y + canvasScrollY + 24f;
+        float bodyBottom = Math.Max(bodyTop + 12f, group.Y + canvasScrollY + group.Height - 6f);
+        float availableH = Math.Max(12f, bodyBottom - bodyTop);
+        float spacing = totalSlots * 18f <= availableH ? 18f : availableH / Math.Max(1, totalSlots);
+        return bodyTop + (spacing * (slotIndex + 0.5f));
+    }
+
+    private SKPoint GetGroupChannelInputPortLocation(CanvasFunctoidGroup group, int channelId) {
+        int idx = group.PassThroughChannels.IndexOf(channelId);
+        if (idx < 0) idx = 0;
+        float y = GetGroupChannelPortY(group, idx, group.PassThroughChannels.Count + 1);
+        return new SKPoint(leftTreeWidth + group.X, y);
+    }
+
+    private SKPoint GetGroupNewInputPortLocation(CanvasFunctoidGroup group) {
+        int idx = group.PassThroughChannels.Count;
+        float y = GetGroupChannelPortY(group, idx, group.PassThroughChannels.Count + 1);
+        return new SKPoint(leftTreeWidth + group.X, y);
+    }
+
+    private SKPoint GetGroupChannelOutputPortLocation(CanvasFunctoidGroup group, int channelId) {
+        int idx = group.PassThroughChannels.IndexOf(channelId);
+        if (idx < 0) idx = 0;
+        float y = GetGroupChannelPortY(group, idx, group.PassThroughChannels.Count + 1);
+        return new SKPoint(leftTreeWidth + group.X + group.Width, y);
+    }
+
+    private static SKRect GetGroupMoveHandleRect(SKRect groupRect) {
+        return new SKRect(
+            groupRect.Right - 18f,
+            groupRect.Top + 2f,
+            groupRect.Right - 3f,
+            Math.Min(groupRect.Bottom - 2f, groupRect.Top + 18f));
+    }
+
+    private void BeginDraggingCanvasGroup(CanvasFunctoidGroup group, Point mouseLocation) {
+        selectedCanvasGroup = group;
+        selectedCanvasInstance = null;
+        SetSelectedConnection(null);
+        draggingCanvasGroup = group;
+        draggingParentGroup = FindEnclosingParentGroup(group);
+        groupDragStartMouse = new PointF(mouseLocation.X, mouseLocation.Y);
+        groupDragStartX = group.X;
+        groupDragStartY = group.Y;
+        groupMemberStartPositions.Clear();
+        groupConduitStartPositions.Clear();
+
+        var childGroups = GetEnclosedChildGroups(group);
+        var memberSet = group.FunctoidIds.ToHashSet();
+        foreach (var child in childGroups) {
+            groupConduitStartPositions[child.Id] = new PointF(child.X, child.Y);
+            foreach (var fid in child.FunctoidIds) {
+                memberSet.Add(fid);
+            }
+        }
+        foreach (var f in ActiveFunctoids.Where(x => memberSet.Contains(x.Id))) {
+            groupMemberStartPositions[f.Id] = new PointF(f.X, f.Y);
+        }
+        Capture = true;
+        Invalidate();
+    }
+
+    private CanvasFunctoidGroup? FindEnclosingParentGroup(CanvasFunctoidGroup childGroup) {
+        float cx = childGroup.X + (childGroup.Width / 2f);
+        float cy = childGroup.Y + (childGroup.Height / 2f);
+
+        foreach (var candidate in GetHitTestOrderedCanvasGroups()) {
+            if (candidate.Id == childGroup.Id || candidate.IsWireConduit) continue;
+            if (cx >= candidate.X && cx <= candidate.X + candidate.Width &&
+                cy >= candidate.Y && cy <= candidate.Y + candidate.Height) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    private void ExpandParentGroupToFit(CanvasFunctoidGroup childGroup) {
+        var visited = new HashSet<Guid> { childGroup.Id };
+        var current = childGroup;
+        while (true) {
+            var parent = FindEnclosingParentGroup(current);
+            if (parent == null || !visited.Add(parent.Id)) break;
+
+            float reqLeft = Math.Max(0f, current.X - 10f);
+            float reqTop = Math.Max(0f, current.Y - 26f);
+            float reqRight = current.X + current.Width + 10f;
+            float reqBottom = current.Y + current.Height + 10f;
+
+            float newX = Math.Min(parent.X, reqLeft);
+            float newY = Math.Min(parent.Y, reqTop);
+            float newRight = Math.Max(parent.X + parent.Width, reqRight);
+            float newBottom = Math.Max(parent.Y + parent.Height, reqBottom);
+
+            parent.X = newX;
+            parent.Y = newY;
+            parent.Width = newRight - newX;
+            parent.Height = newBottom - newY;
+
+            current = parent;
+        }
+    }
+
+    private List<CanvasFunctoidGroup> GetEnclosedChildGroups(CanvasFunctoidGroup parentGroup) {
+        var result = new List<CanvasFunctoidGroup>();
+        if (parentGroup.IsWireConduit) return result;
+
+        var visited = new HashSet<Guid> { parentGroup.Id };
+        var queue = new Queue<CanvasFunctoidGroup>();
+        queue.Enqueue(parentGroup);
+
+        while (queue.Count > 0) {
+            var current = queue.Dequeue();
+            var outerRect = new SKRect(current.X, current.Y, current.X + current.Width, current.Y + current.Height);
+
+            foreach (var candidate in CanvasGroups) {
+                if (visited.Contains(candidate.Id)) continue;
+                float cx = candidate.X + (candidate.Width / 2f);
+                float cy = candidate.Y + (candidate.Height / 2f);
+                if (outerRect.Contains(cx, cy)) {
+                    visited.Add(candidate.Id);
+                    result.Add(candidate);
+                    if (!candidate.IsWireConduit) {
+                        queue.Enqueue(candidate);
+                    }
+                }
+            }
+        }
+
+        return result;
+    }
+
+    private IEnumerable<CanvasFunctoidGroup> GetRenderOrderedCanvasGroups() {
+        foreach (var group in CanvasGroups
+            .Where(g => !g.IsWireConduit)
+            .OrderByDescending(g => g.Width * g.Height)) {
+            yield return group;
+        }
+        foreach (var group in CanvasGroups
+            .Where(g => g.IsWireConduit)
+            .OrderByDescending(g => g.Width * g.Height)) {
+            yield return group;
+        }
+    }
+
+    private IEnumerable<CanvasFunctoidGroup> GetHitTestOrderedCanvasGroups() {
+        return GetRenderOrderedCanvasGroups().Reverse();
+    }
+
+    private bool TryHitTestGroupInputPort(float x, float y, Guid? excludeGroupId, out CanvasFunctoidGroup? hitGroup, out int channelId, out bool isNewChannel) {
+        const float hitRadius = 10f;
+        foreach (var group in GetHitTestOrderedCanvasGroups()) {
+            if (!group.IsWireConduit) continue;
+            if (excludeGroupId.HasValue && group.Id == excludeGroupId.Value) continue;
+
+            for (int c = 0; c < group.PassThroughChannels.Count; c++) {
+                int ch = group.PassThroughChannels[c];
+                var pt = GetGroupChannelInputPortLocation(group, ch);
+                float dx = x - pt.X;
+                float dy = y - pt.Y;
+                if ((dx * dx) + (dy * dy) <= hitRadius * hitRadius) {
+                    hitGroup = group;
+                    channelId = ch;
+                    isNewChannel = false;
+                    return true;
+                }
+            }
+
+            var addPt = GetGroupNewInputPortLocation(group);
+            float adx = x - addPt.X;
+            float ady = y - addPt.Y;
+            if ((adx * adx) + (ady * ady) <= hitRadius * hitRadius) {
+                hitGroup = group;
+                channelId = 0;
+                isNewChannel = true;
+                return true;
+            }
+
+            if (group.IsWireConduit) {
+                float absX = leftTreeWidth + group.X;
+                float screenY = group.Y + canvasScrollY;
+                var leftHalfRect = new SKRect(absX - 6f, screenY, absX + (group.Width * 0.65f), screenY + group.Height);
+                if (leftHalfRect.Contains(x, y)) {
+                    hitGroup = group;
+                    channelId = 0;
+                    isNewChannel = true;
+                    return true;
+                }
+            }
+        }
+
+        hitGroup = null;
+        channelId = 0;
+        isNewChannel = false;
+        return false;
+    }
+
+    private bool TryHitTestGroupOutputPort(float x, float y, out CanvasFunctoidGroup? hitGroup, out int channelId) {
+        const float hitRadius = 10f;
+        foreach (var group in GetHitTestOrderedCanvasGroups()) {
+            if (!group.IsWireConduit) continue;
+            for (int c = 0; c < group.PassThroughChannels.Count; c++) {
+                int ch = group.PassThroughChannels[c];
+                var pt = GetGroupChannelOutputPortLocation(group, ch);
+                float dx = x - pt.X;
+                float dy = y - pt.Y;
+                if ((dx * dx) + (dy * dy) <= hitRadius * hitRadius) {
+                    hitGroup = group;
+                    channelId = ch;
+                    return true;
+                }
+            }
+        }
+
+        hitGroup = null;
+        channelId = 0;
+        return false;
+    }
+
+    private void RemoveGroupConnections(Guid groupId) {
+        var toRemove = Connections.Where(c =>
+            (c.Source?.Type == ConnectionEndpointType.Group && c.Source.GroupId == groupId) ||
+            (c.Target?.Type == ConnectionEndpointType.Group && c.Target.GroupId == groupId)).ToList();
+
+        foreach (var conn in toRemove) {
+            RemoveConnection(conn);
+        }
+    }
+
+    private void CleanupUnusedGroupChannel(Guid? groupId, int channelId) {
+        if (!groupId.HasValue || channelId <= 0) return;
+        var group = CanvasGroups.FirstOrDefault(g => g.Id == groupId.Value);
+        if (group == null) return;
+
+        bool stillUsed = Connections.Any(c =>
+            (c.Source?.Type == ConnectionEndpointType.Group && c.Source.GroupId == groupId.Value && c.Source.GroupChannelId == channelId) ||
+            (c.Target?.Type == ConnectionEndpointType.Group && c.Target.GroupId == groupId.Value && c.Target.GroupChannelId == channelId));
+
+        if (!stillUsed) {
+            group.PassThroughChannels.Remove(channelId);
+        }
     }
 
     private static string ExtractMethodNameFromTemplate(string? template, string functoidName) {
@@ -2034,6 +3195,7 @@ public class SkiaMapperControl : SKControl {
             Connections = this.Connections.ToList(),
             PdfMarkedRegions = this.SourcePanelControl?.MarkedRegions.ToList() ?? new(),
             DestinationConstants = this.DestinationPanelControl?.GetAllConstants() ?? new(),
+            CanvasGroups = this.CanvasGroups.ToList(),
             LeftTreeWidth = this.leftTreeWidth,
             RightTreeWidth = this.rightTreeWidth,
             PaletteLeft = this.paletteBounds.Left,
@@ -2177,6 +3339,14 @@ public class SkiaMapperControl : SKControl {
                         Connections.Add(c);
                     }
                 }
+
+                CanvasGroups.Clear();
+                if (state.CanvasGroups != null) {
+                    foreach (var g in state.CanvasGroups) {
+                        CanvasGroups.Add(g);
+                    }
+                }
+                selectedCanvasGroup = null;
 
                 DestinationPanelControl?.SetConstants(state.DestinationConstants);
 

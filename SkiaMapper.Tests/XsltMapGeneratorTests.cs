@@ -205,13 +205,144 @@ public class XsltMapGeneratorTests {
                 ext);
 
             var doc = XDocument.Parse(outputXml);
-            var dtps = doc.Root!.Elements("DTP").ToList();
+            Assert.Equal("Loop", doc.Root!.Name.LocalName);
+            Assert.Equal("2300", doc.Root.Attribute("LoopId")?.Value);
+            var dtps = doc.Root.Elements("DTP").ToList();
             Assert.Equal(2, dtps.Count);
             Assert.Null(dtps[0].Attribute("LoopId"));
             Assert.Equal("435", dtps[0].Element("DTP01")?.Value);
             Assert.Equal("199609111402", dtps[0].Element("DTP03")?.Value);
             Assert.Equal("096", dtps[1].Element("DTP01")?.Value);
             Assert.Equal("1134", dtps[1].Element("DTP03")?.Value);
+        });
+    }
+
+    [Fact]
+    public void CompileAndExecute_MultipleDirectWiresThroughPairedGroupChannels_ResolvesEachIndependently() {
+        RunOnStaThread(() => {
+            var groupId = Guid.NewGuid();
+            var functoids = new ObservableCollection<FunctoidInstance>();
+            var connections = new ObservableCollection<MappingConnection> {
+                new() {
+                    Source = new ConnectionEndpoint { Type = ConnectionEndpointType.SourceNode, NodePath = "Claim/FirstName" },
+                    Target = new ConnectionEndpoint { Type = ConnectionEndpointType.Group, GroupId = groupId, GroupChannelId = 1 }
+                },
+                new() {
+                    Source = new ConnectionEndpoint { Type = ConnectionEndpointType.Group, GroupId = groupId, GroupChannelId = 1 },
+                    Target = new ConnectionEndpoint { Type = ConnectionEndpointType.DestinationNode, NodePath = "Out/First" }
+                },
+                new() {
+                    Source = new ConnectionEndpoint { Type = ConnectionEndpointType.SourceNode, NodePath = "Claim/LastName" },
+                    Target = new ConnectionEndpoint { Type = ConnectionEndpointType.Group, GroupId = groupId, GroupChannelId = 2 }
+                },
+                new() {
+                    Source = new ConnectionEndpoint { Type = ConnectionEndpointType.Group, GroupId = groupId, GroupChannelId = 2 },
+                    Target = new ConnectionEndpoint { Type = ConnectionEndpointType.DestinationNode, NodePath = "Out/Last" }
+                }
+            };
+
+            var generator = new XsltMapGenerator(functoids, connections);
+            string xsltPayload = generator.CompileXsltPayloadPublic();
+            object ext = generator.BuildDynamicExtensionObject();
+
+            string outputXml = ExecuteXslt(
+                xsltPayload,
+                "<Claim><FirstName>John</FirstName><LastName>Doe</LastName></Claim>",
+                ext);
+
+            var doc = XDocument.Parse(outputXml);
+            Assert.Equal("John", doc.Root?.Element("First")?.Value);
+            Assert.Equal("Doe", doc.Root?.Element("Last")?.Value);
+        });
+    }
+
+    [Fact]
+    public void CompileAndExecute_WireRoutedThroughGroupChannelIntoFunctoid_ResolvesSourceValue() {
+        RunOnStaThread(() => {
+            var groupId = Guid.NewGuid();
+            var upperId = Guid.NewGuid();
+            var upperDef = new FunctoidDefinition {
+                Name = "Upper",
+                InputParametersCount = 1,
+                ScriptTemplate = "public string MakeUpper(string val) { return (val ?? string.Empty).ToUpperInvariant(); }"
+            };
+            var upperInstance = new FunctoidInstance {
+                Id = upperId,
+                Definition = upperDef,
+                CustomMethodName = "MakeUpper",
+                CustomScriptBody = upperDef.ScriptTemplate
+            };
+
+            var functoids = new ObservableCollection<FunctoidInstance> { upperInstance };
+            var connections = new ObservableCollection<MappingConnection> {
+                new() {
+                    Source = new ConnectionEndpoint { Type = ConnectionEndpointType.SourceNode, NodePath = "Claim/City" },
+                    Target = new ConnectionEndpoint { Type = ConnectionEndpointType.Group, GroupId = groupId, GroupChannelId = 1 }
+                },
+                new() {
+                    Source = new ConnectionEndpoint { Type = ConnectionEndpointType.Group, GroupId = groupId, GroupChannelId = 1 },
+                    Target = new ConnectionEndpoint { Type = ConnectionEndpointType.Functoid, FunctoidInstanceId = upperId, InputIndex = 0 }
+                },
+                new() {
+                    Source = new ConnectionEndpoint { Type = ConnectionEndpointType.Functoid, FunctoidInstanceId = upperId },
+                    Target = new ConnectionEndpoint { Type = ConnectionEndpointType.DestinationNode, NodePath = "Out/CityUpper" }
+                }
+            };
+
+            var generator = new XsltMapGenerator(functoids, connections);
+            string xsltPayload = generator.CompileXsltPayloadPublic();
+            object ext = generator.BuildDynamicExtensionObject();
+
+            string outputXml = ExecuteXslt(
+                xsltPayload,
+                "<Claim><City>centerville</City></Claim>",
+                ext);
+
+            var doc = XDocument.Parse(outputXml);
+            Assert.Equal("CENTERVILLE", doc.Root?.Element("CityUpper")?.Value);
+        });
+    }
+
+    [Fact]
+    public void CompileAndExecute_FunctoidCallingLogEmit_ForwardsToLogSink() {
+        RunOnStaThread(() => {
+            var fnId = Guid.NewGuid();
+            var fnDef = new FunctoidDefinition {
+                Name = "LoggedEcho",
+                InputParametersCount = 1,
+                ScriptTemplate = "public string LoggedEcho(string val) { LogEmit($\"echo:{val}\", \"INFO\", \"LoggedEcho\"); return val ?? string.Empty; }"
+            };
+            var fnInstance = new FunctoidInstance {
+                Id = fnId,
+                Definition = fnDef,
+                CustomMethodName = "LoggedEcho",
+                CustomScriptBody = fnDef.ScriptTemplate
+            };
+
+            var functoids = new ObservableCollection<FunctoidInstance> { fnInstance };
+            var connections = new ObservableCollection<MappingConnection> {
+                new() {
+                    Source = new ConnectionEndpoint { Type = ConnectionEndpointType.SourceNode, NodePath = "Claim/Id" },
+                    Target = new ConnectionEndpoint { Type = ConnectionEndpointType.Functoid, FunctoidInstanceId = fnId, InputIndex = 0 }
+                },
+                new() {
+                    Source = new ConnectionEndpoint { Type = ConnectionEndpointType.Functoid, FunctoidInstanceId = fnId },
+                    Target = new ConnectionEndpoint { Type = ConnectionEndpointType.DestinationNode, NodePath = "Out/ClaimId" }
+                }
+            };
+
+            var logs = new List<(string Message, string Level, string Source)>();
+            var generator = new XsltMapGenerator(functoids, connections) {
+                LogSinkOverride = (msg, level, source) => logs.Add((msg, level, source))
+            };
+            string xsltPayload = generator.CompileXsltPayloadPublic();
+            object ext = generator.BuildDynamicExtensionObject();
+
+            string outputXml = ExecuteXslt(xsltPayload, "<Claim><Id>C-100</Id></Claim>", ext);
+            var doc = XDocument.Parse(outputXml);
+            Assert.Equal("C-100", doc.Root?.Element("ClaimId")?.Value);
+            Assert.Single(logs);
+            Assert.Equal(("echo:C-100", "INFO", "LoggedEcho"), logs[0]);
         });
     }
 }

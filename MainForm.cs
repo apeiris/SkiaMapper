@@ -92,7 +92,7 @@ namespace SkiaMapper {
                 rtbLog.AppendText(callerTag);
             }
 
-            rtbLog.SelectionColor = Color.FromArgb(228, 228, 231);
+            rtbLog.SelectionColor = Color.FromArgb(56, 189, 252);
             rtbLog.AppendText(message + Environment.NewLine);
 
             if (chkAutoScroll.Checked) {
